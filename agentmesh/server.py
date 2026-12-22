@@ -78,13 +78,47 @@ def _require_token(body: Json) -> str:
     return token
 
 
+class PeerLimiter:
+    """Per-peer fairness: a token bucket (`rate` tasks per minute, bursts up to `rate / 6`)
+    and a cap on tasks queued or running at once. 0 turns either check off."""
+
+    def __init__(self, rate: int, max_in_flight: int):
+        self.rate, self.max_in_flight = rate, max_in_flight
+        self.burst = max(1.0, rate / 6)
+        self.lock = threading.Lock()
+        self.tokens: dict[str, tuple[float, float]] = {}  # peer -> (tokens, at)
+        self.in_flight: dict[str, int] = {}
+
+    def acquire(self, peer_id: str) -> None:
+        """Count one task for this peer, or raise 429 saying which limit was hit."""
+        with self.lock:
+            if self.max_in_flight and self.in_flight.get(peer_id, 0) >= self.max_in_flight:
+                raise HTTPError(429, f"too many tasks in flight (max {self.max_in_flight}); wait for results")
+            if self.rate:
+                now = time.monotonic()
+                tokens, at = self.tokens.get(peer_id, (self.burst, now))
+                tokens = min(self.burst, tokens + (now - at) * self.rate / 60)
+                if tokens < 1:
+                    raise HTTPError(429, f"rate limit: {self.rate} tasks per minute")
+                self.tokens[peer_id] = (tokens - 1, now)
+            self.in_flight[peer_id] = self.in_flight.get(peer_id, 0) + 1
+
+    def release(self, peer_id: str) -> None:
+        with self.lock:
+            self.in_flight[peer_id] = max(0, self.in_flight.get(peer_id, 0) - 1)
+
+
 class Node:
-    def __init__(self, settings: Settings, peers: PeerStore | None = None, workers: int = 4):
+    def __init__(self, settings: Settings, peers: PeerStore | None = None, workers: int = 4, slow_workers: int = 2):
         self.settings = settings
         self.peers = peers or PeerStore()
         self.tasks: dict[str, Json] = {}
         self.tasks_lock = threading.Lock()
-        self.pool = ThreadPoolExecutor(max_workers=workers)
+        # Two pools, so quick skills never queue behind a model or agent call that takes seconds.
+        # The slow pool's size also caps how many agent/LLM runs peers can start at once.
+        self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="skill")
+        self.slow_pool = ThreadPoolExecutor(max_workers=slow_workers, thread_name_prefix="slow-skill")
+        self.limiter = PeerLimiter(settings.rate_limit, settings.max_in_flight)
         self.stop_event = threading.Event()
         self.httpd: _TLSServer | None = None
         skills.AGENT_COMMAND[:] = settings.agent_command
@@ -112,7 +146,8 @@ class Node:
         if self.httpd:
             self.httpd.shutdown()
             self.httpd.server_close()
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        for pool in (self.pool, self.slow_pool):
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def audit(self, event: str, **fields: Any) -> None:
         line = json.dumps({"ts": time.time(), "event": event, **fields})
@@ -215,6 +250,7 @@ class Node:
         if not isinstance(payload, dict):
             raise HTTPError(400, "input must be an object")
 
+        self.limiter.acquire(peer["id"])
         task: Json = {"id": uuid.uuid4().hex, "skill": sk.id, "status": "queued", "peer": peer["id"]}
         task["created"] = time.time()
         self._store_task(task)
@@ -230,9 +266,10 @@ class Node:
                 task["error"] = f"{type(e).__name__}: {e}"
                 task["status"] = "failed"
             task["finished"] = time.time()
+            self.limiter.release(peer["id"])
             done.set()
 
-        self.pool.submit(run)
+        (self.slow_pool if sk.slow else self.pool).submit(run)
         try:
             wait = float(body.get("wait") or 0)
         except (TypeError, ValueError):

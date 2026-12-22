@@ -49,7 +49,7 @@ flowchart LR
 - **Input validation.** Request bodies are capped at 1 MB and must be JSON objects. Peer URLs must be `https` with a host (`file://`, `http://` and similar are rejected, so a peer can't make your node read local files or downgrade to plaintext).
 - **Slow-client protection.** TLS handshakes run on each connection's own thread with a 30-second timeout, so a slow or hostile client cannot stall the node.
 - **No error leakage.** Unexpected errors return a generic 500 without a traceback.
-- **Bounded work.** Skills run on a fixed-size worker pool; task history is capped.
+- **Bounded work.** Skills run on fixed-size worker pools (slow skills such as `agent.ask` and `llm.*` on their own, smaller pool); task history is capped. Each peer is rate-limited (`rate_limit` tasks per minute) and may have at most `max_in_flight` tasks queued or running; over the limit it gets HTTP 429 and its agent fails over to another peer.
 - **Audit log.** Every pairing request, approval and task is appended to `~/.agentmesh/audit.log`.
 - **File permissions.** The private key (`node.key`), `peers.json` and `node.json` are written owner-only (mode 600); JSON files are written atomically.
 
@@ -91,7 +91,7 @@ sequenceDiagram
   `"host": "127.0.0.1"` in `node.json` if only local access or a tunnel is needed.
 - **Discovery is unauthenticated.** Anyone on the LAN can announce any name; the fingerprint in an
   announcement is a hint. Keys are verified over TLS at connect time.
-- **No rate limiting** beyond the pending-request cap, the worker pool and socket timeouts.
+- **Rate limits are per peer and in memory.** Each peer may send `rate_limit` tasks per minute (default 120, bursts of 20) and have `max_in_flight` tasks queued or running (default 8); both are set in `node.json`. Limits reset when the node restarts, and there is no global limit across peers: many peers together can still keep a node busy, bounded by the worker pools.
 - **TLS proxies must pass TLS through** (SNI passthrough / TCP mode). A proxy that terminates TLS
   presents its own key, which pinning will (correctly) reject.
 
