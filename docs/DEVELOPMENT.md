@@ -80,7 +80,51 @@ Coverage includes the node subprocesses (`patch = ["subprocess"]` in
 
 ## Releasing
 
-1. Bump `version` in `pyproject.toml` and `__version__` in `agentmesh/__init__.py`
-   (and `PROTOCOL_VERSION` if the wire format changed).
+Releases are published to PyPI as **`agentmesh-node`** by
+[`.github/workflows/release.yml`](../.github/workflows/release.yml), using
+[trusted publishing](https://docs.pypi.org/trusted-publishers/): GitHub proves to PyPI which
+workflow is running (OpenID Connect), so no API token is stored anywhere.
+
+On every `v*` tag the workflow runs the whole CI pipeline (`ci.yml`) on that commit, checks
+that the tag matches the built version, and uploads the exact wheel and sdist that CI built
+and tested, with [PEP 740](https://peps.python.org/pep-0740/) attestations. All actions are
+pinned to commit SHAs, and only the publish job can request an identity token.
+
+### One-time setup (repository owner)
+
+1. **PyPI.** Sign in at pypi.org (with 2FA), open *Your account → Publishing → Add a new
+   pending publisher*, and enter:
+   - PyPI project name: `agentmesh-node`
+   - Owner: `ricardosalcedo`, repository: `agentmesh`
+   - Workflow name: `release.yml`
+   - Environment name: `pypi`
+
+   A pending publisher does **not** reserve the name: anyone can still register it until the
+   first upload creates the project, so publish the first release soon after.
+2. **GitHub.** *Settings → Environments → New environment* `pypi`. Add yourself as a
+   *required reviewer*, so every release waits for a click, and under *Deployment branches and
+   tags* allow only tags matching `v*`.
+3. Optionally, protect tags: *Settings → Rules → Rulesets*, target tags `v*`, restrict creation
+   to maintainers.
+
+### Each release
+
+1. Bump the version everywhere it is pinned; `tests/test_integrations.py` fails if any differ:
+   `pyproject.toml`, `agentmesh/__init__.py` (and `PROTOCOL_VERSION` if the wire format
+   changed), `server.json` (twice), `plugins/agentmesh/.claude-plugin/plugin.json`,
+   `plugins/agentmesh/.mcp.json`, `.claude-plugin/marketplace.json`, and the `version` in both
+   copies of `SKILL.md`.
 2. Merge to `main` with green CI.
-3. Tag `vX.Y.Z`; the `build` job's `dist` artifact is the release package.
+3. Tag and push: `git tag v0.3.0 && git push origin v0.3.0`. Approve the `pypi` deployment.
+4. **MCP Registry** (after PyPI has the release, whose description carries the
+   `mcp-name: io.github.ricardosalcedo/agentmesh` line the registry checks):
+
+   ```bash
+   brew install mcp-publisher        # or a release binary from github.com/modelcontextprotocol/registry
+   mcp-publisher login github
+   mcp-publisher publish             # reads server.json
+   ```
+
+The Claude Code plugin needs no publishing step: users get it from this repository's
+marketplace (`.claude-plugin/marketplace.json`), and `/plugin marketplace update` picks up
+new versions from `main`.
