@@ -91,6 +91,8 @@ def test_node_requires_tls_1_3(nodes):
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
+    # Offer exactly TLS 1.2 (never 1.0/1.1): the node must refuse anything below 1.3.
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.maximum_version = ssl.TLSVersion.TLSv1_2
     with pytest.raises(ssl.SSLError), socket.create_connection(("127.0.0.1", b.port), timeout=5) as raw:
         ctx.wrap_socket(raw)
