@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
 import socket
+import sys
 import threading
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -70,11 +73,47 @@ def read_json(path: Path, default: Any) -> Any:
 
 
 def write_json(path: Path, data: Any) -> None:
-    """Atomic write, owner-only permissions (files may hold bearer tokens)."""
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    """Atomic write, owner-only permissions (files may hold bearer tokens).
+
+    The temp file is unique per writer, so two processes never write into the same one.
+    """
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def file_lock(path: Path) -> Iterator[None]:
+    """Exclusive lock across processes (the node and CLI commands share peers.json)."""
+    with open(path.with_name(path.name + ".lock"), "a+b") as f:
+        os.chmod(f.name, 0o600)
+        if sys.platform == "win32":
+            import msvcrt
+
+            f.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:  # LK_LOCK gives up after ~10 s; keep waiting
+                    continue
+            try:
+                yield
+            finally:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
 
 
 @dataclass
@@ -132,7 +171,7 @@ class PeerStore:
     allowed    - skills this peer may run on our node ("*" = all public skills)
     """
 
-    _lock = threading.RLock()
+    _lock = threading.RLock()  # threads in this process; file_lock() covers other processes
 
     def __init__(self, path: Path | None = None):
         self.path = path or home() / "peers.json"
@@ -145,29 +184,30 @@ class PeerStore:
     def get(self, peer_id: str) -> Json | None:
         return self.all().get(peer_id)
 
-    def put(self, peer_id: str, record: Json) -> Json:
-        with self._lock:
+    @contextlib.contextmanager
+    def _updating(self) -> Iterator[dict[str, Json]]:
+        """Read-modify-write under both locks, so no other thread or process loses an update."""
+        with self._lock, file_lock(self.path):
             peers = self.all()
+            yield peers
+            write_json(self.path, peers)
+
+    def put(self, peer_id: str, record: Json) -> Json:
+        with self._updating() as peers:
             merged = {**peers.get(peer_id, {}), **record, "id": peer_id}
             peers[peer_id] = merged
-            write_json(self.path, peers)
-            return merged
+        return merged
 
     def block(self, peer_id: str) -> Json:
         """Revoke both tokens and refuse future requests from this peer."""
-        with self._lock:
-            peers = self.all()
+        with self._updating() as peers:
             record = {k: v for k, v in peers.get(peer_id, {}).items() if k not in {"token_in", "token_out"}}
             peers[peer_id] = {**record, "id": peer_id, "status": BLOCKED}
-            write_json(self.path, peers)
-            return peers[peer_id]
+        return peers[peer_id]
 
     def remove(self, peer_id: str) -> bool:
-        with self._lock:
-            peers = self.all()
-            found = peers.pop(peer_id, None) is not None
-            write_json(self.path, peers)
-            return found
+        with self._updating() as peers:
+            return peers.pop(peer_id, None) is not None  # the file is written as the block exits
 
     def with_status(self, status: str) -> list[Json]:
         return [p for p in self.all().values() if p.get("status") == status]
