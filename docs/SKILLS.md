@@ -24,7 +24,7 @@ agentmesh ask text.upper "hello"     # from a peer
 ## The decorator
 
 ```python
-@skill(skill_id, description, input_schema=None, *, public=True, available=_always)
+@skill(skill_id, description, input_schema=None, *, public=True, available=_always, slow=False)
 ```
 
 | Argument | Meaning |
@@ -34,6 +34,7 @@ agentmesh ask text.upper "hello"     # from a peer
 | `input_schema` | a short description of the expected input fields (informational) |
 | `public` | `False` keeps the skill off the network (local-only helper) |
 | `available` | function returning `bool`, checked on every request. Use it to hide a skill whose requirements are missing (no API key, tool not installed) |
+| `slow` | `True` for skills that take seconds or more (calling a model, running an agent or a long command). They run on a separate, smaller worker pool (2 threads), so quick skills never wait behind them. `agent.ask` and the `llm.*` skills are slow |
 
 ## How a skill runs
 
@@ -41,7 +42,7 @@ agentmesh ask text.upper "hello"     # from a peer
 flowchart LR
     req["peer request"] --> auth{"authenticated<br/>and allowed?"}
     auth -- no --> deny["401 / 403 / 404"]
-    auth -- yes --> pool["worker pool"] --> fn["your function(input)"]
+    auth -- yes --> pool["worker pool<br/>(4 fast · 2 slow)"] --> fn["your function(input)"]
     fn -- returns --> ok["task: completed + result"]
     fn -- raises --> err["task: failed + 'ErrorType: message'"]
 ```

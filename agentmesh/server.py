@@ -67,12 +67,15 @@ def _require_token(body: Json) -> str:
 
 
 class Node:
-    def __init__(self, settings: Settings, peers: PeerStore | None = None, workers: int = 4):
+    def __init__(self, settings: Settings, peers: PeerStore | None = None, workers: int = 4, slow_workers: int = 2):
         self.settings = settings
         self.peers = peers or PeerStore()
         self.tasks: dict[str, Json] = {}
         self.tasks_lock = threading.Lock()
-        self.pool = ThreadPoolExecutor(max_workers=workers)
+        # Two pools, so quick skills never queue behind a model or agent call that takes seconds.
+        # The slow pool's size also caps how many agent/LLM runs peers can start at once.
+        self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="skill")
+        self.slow_pool = ThreadPoolExecutor(max_workers=slow_workers, thread_name_prefix="slow-skill")
         self.stop_event = threading.Event()
         self.httpd: _TLSServer | None = None
         skills.AGENT_COMMAND[:] = settings.agent_command
@@ -100,7 +103,8 @@ class Node:
         if self.httpd:
             self.httpd.shutdown()
             self.httpd.server_close()
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        for pool in (self.pool, self.slow_pool):
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def audit(self, event: str, **fields: Any) -> None:
         line = json.dumps({"ts": time.time(), "event": event, **fields})
@@ -220,7 +224,7 @@ class Node:
             task["finished"] = time.time()
             done.set()
 
-        self.pool.submit(run)
+        (self.slow_pool if sk.slow else self.pool).submit(run)
         try:
             wait = float(body.get("wait") or 0)
         except (TypeError, ValueError):
