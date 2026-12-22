@@ -179,7 +179,7 @@ pre-commit run --all-files && pytest --cov
 ```
 
 Every pull request is checked for lint, formatting, strict typing, duplicated code,
-security issues, vulnerable dependencies and test coverage on Linux and macOS with
-Python 3.10 to 3.13. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+security issues, vulnerable dependencies and test coverage on Linux with
+Python 3.10 to 3.13, and on macOS. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 Contributions welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Licensed MIT.

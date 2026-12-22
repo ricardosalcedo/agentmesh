@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import socketserver
 import ssl
 import sys
 import threading
@@ -57,6 +58,17 @@ class _TLSServer(ThreadingHTTPServer):
         if isinstance(sys.exc_info()[1], (ssl.SSLError, ConnectionError, TimeoutError)):
             return
         super().handle_error(request, client_address)
+
+    def server_bind(self) -> None:
+        """Bind without HTTPServer's reverse-DNS lookup of the bind address.
+
+        `HTTPServer.server_bind` calls `socket.getfqdn(host)`, which can block for tens of
+        seconds where reverse DNS is slow (seen on macOS). The name is never used here.
+        """
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
 
 def _require_token(body: Json) -> str:
