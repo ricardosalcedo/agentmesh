@@ -2,19 +2,23 @@
 
 Each node announces {id, name, url} every few seconds and records the
 announcements it hears. Discovery only finds nodes; it never grants access.
+Announcements are unauthenticated (anyone on the LAN can send one), so the
+fingerprint they carry is only a hint: `connect` verifies the real key over TLS.
 Pairing still requires an explicit connect + approve.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import socket
 import struct
 import threading
 import time
+from collections.abc import Callable
 
 from . import PROTOCOL_VERSION
-from .config import _read, _write, home
+from .config import Json, home, read_json, write_json
 
 GROUP = "239.255.77.77"
 PORT = 47777
@@ -32,36 +36,40 @@ def _listener() -> socket.socket:
     return sock
 
 
-def _record(msg: dict, self_id: str) -> None:
+def _record(msg: Json, self_id: str) -> None:
     if msg.get("protocol") != PROTOCOL_VERSION or msg.get("id") == self_id:
         return
     path = home() / "discovered.json"
-    seen = _read(path, {})
-    seen[msg["id"]] = {"name": str(msg.get("name"))[:80], "url": str(msg.get("url"))[:200], "seen": time.time()}
-    _write(path, seen)
+    seen = read_json(path, {})
+    seen[msg["id"]] = {
+        "name": str(msg.get("name"))[:80],
+        "url": str(msg.get("url"))[:200],
+        "fingerprint": str(msg.get("fingerprint", ""))[:64],
+        "seen": time.time(),
+    }
+    write_json(path, seen)
 
 
-def discovered(max_age: float = 60) -> dict[str, dict]:
+def discovered(max_age: float = 60) -> dict[str, Json]:
     now = time.time()
-    return {k: v for k, v in _read(home() / "discovered.json", {}).items() if now - v["seen"] < max_age}
+    seen: dict[str, Json] = read_json(home() / "discovered.json", {})
+    return {k: v for k, v in seen.items() if now - v["seen"] < max_age}
 
 
-def start(card_fn, stop: threading.Event) -> None:
+def start(card_fn: Callable[[], Json], stop: threading.Event) -> None:
     """Run announce + listen loops in daemon threads until `stop` is set."""
 
-    def announce():
+    def announce() -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)  # stay on the local network
         while not stop.is_set():
             card = card_fn()
-            msg = {"protocol": PROTOCOL_VERSION, "id": card["id"], "name": card["name"], "url": card["url"]}
-            try:
+            msg = {k: card[k] for k in ("id", "name", "url", "fingerprint")} | {"protocol": PROTOCOL_VERSION}
+            with contextlib.suppress(OSError):
                 sock.sendto(json.dumps(msg).encode(), (GROUP, PORT))
-            except OSError:
-                pass
             stop.wait(INTERVAL)
 
-    def listen():
+    def listen() -> None:
         try:
             sock = _listener()
         except OSError:
@@ -72,7 +80,7 @@ def start(card_fn, stop: threading.Event) -> None:
             try:
                 data, _ = sock.recvfrom(4096)
                 _record(json.loads(data), self_id)
-            except (socket.timeout, ValueError, KeyError):
+            except (TimeoutError, ValueError, KeyError):
                 continue
             except OSError:
                 return
@@ -81,7 +89,7 @@ def start(card_fn, stop: threading.Event) -> None:
         threading.Thread(target=fn, daemon=True).start()
 
 
-def scan(seconds: float = 6.0, self_id: str = "") -> dict[str, dict]:
+def scan(seconds: float = 6.0, self_id: str = "") -> dict[str, Json]:
     """Listen for announcements for a few seconds (works without a running node)."""
     try:
         sock = _listener()
@@ -91,7 +99,7 @@ def scan(seconds: float = 6.0, self_id: str = "") -> dict[str, dict]:
             try:
                 data, _ = sock.recvfrom(4096)
                 _record(json.loads(data), self_id)
-            except (socket.timeout, ValueError, KeyError):
+            except (TimeoutError, ValueError, KeyError):
                 pass
     except OSError:
         pass

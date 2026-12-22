@@ -1,7 +1,21 @@
-# AgentMesh protocol `agentmesh/0.1`
+# AgentMesh protocol `agentmesh/0.2`
 
-JSON over HTTP. Every response carries `X-AgentMesh-Protocol: agentmesh/0.1`.
+JSON over HTTPS (TLS 1.3 only). Every response carries `X-AgentMesh-Protocol: agentmesh/0.2`.
 Errors are `{"error": "<message>"}` with a 4xx/5xx status.
+
+## Identity and transport
+
+- Each node has a long-lived key pair (ECDSA P-256) and a self-signed certificate for it.
+- **Fingerprint** = lowercase hex SHA-256 of the certificate's DER-encoded SubjectPublicKeyInfo
+  (the public key), 64 characters. Shown to people in 16 groups of 4, upper case.
+- **Agent id** = `agent-` + the first 20 hex characters of the fingerprint.
+- Nodes accept only TLS 1.3. There are no certificate authorities: a client completes the
+  handshake, computes the fingerprint of the presented key, and compares it with the pinned
+  fingerprint **before sending the request**. On mismatch it must abort without sending anything.
+- The first contact with a node (fetching its card) may be trust-on-first-use, or pinned to a
+  fingerprint the user obtained out of band. Every later request is pinned.
+- A card is valid only if its `fingerprint` equals the TLS key's fingerprint and its `id` is
+  derived from it.
 
 ## Agent card
 
@@ -9,10 +23,11 @@ Errors are `{"error": "<message>"}` with a 4xx/5xx status.
 
 ```json
 {
-  "protocol": "agentmesh/0.1",
-  "id": "agent-3f2a9c1b7d01",
+  "protocol": "agentmesh/0.2",
+  "id": "agent-3f2a9c1b7d01e4c5a6b7",
   "name": "alice",
-  "url": "http://192.168.1.20:7777",
+  "url": "https://192.168.1.20:7777",
+  "fingerprint": "3f2a9c1b7d01e4c5a6b7…(64 hex)",
   "skills": [{"id": "text.stats", "description": "...", "input": {"text": "string"}}]
 }
 ```
@@ -21,25 +36,38 @@ Errors are `{"error": "<message>"}` with a 4xx/5xx status.
 
 Two tokens per pair. `T_A` is minted by A and presented by B when calling A; `T_B` the reverse.
 
-```
-A                                                  B
-|-- GET /.well-known/agent.json ------------------>|
-|   (A records B as "outgoing", mints T_A)          |
-|-- POST /a2a/connect {card: A, token: T_A, note} ->|  B records A as "pending"
-|<------------------------- {"status": "pending"} -|
-|                       ... B's owner approves ...  |
-|<- POST /a2a/accept {card: B, token: T_B} ---------|  Authorization: Bearer T_A
-|   A verifies T_A, records B "connected"           |  X-Agent-Id: B
-|-------------------------------------------- 200 ->|  B records A "connected"
+```mermaid
+sequenceDiagram
+    participant A
+    participant B
+    A->>B: TLS 1.3 handshake, check B's key (pinned or first use)
+    A->>B: GET /.well-known/agent.json
+    Note over A: check card matches key, pin B's fingerprint<br/>record B "outgoing", mint T_A
+    A->>B: POST /a2a/connect {card: A, token: T_A, note}
+    Note over B: record A "pending"
+    B-->>A: {"status": "pending"}
+    Note over B: owner approves, mint T_B
+    B->>A: TLS 1.3 handshake, check A's key == card.fingerprint
+    B->>A: POST /a2a/accept {card: B, token: T_B}<br/>Authorization: Bearer T_A, X-Agent-Id: B
+    Note over A: verify T_A, record B "connected"
+    A-->>B: 200
+    Note over B: record A "connected"
 ```
 
 - `connect` is unauthenticated. A node rejects it with 403 if the id is blocked,
   409 if already connected, 429 if too many requests are pending.
-- Tokens are ≥32 chars of URL-safe randomness.
+- Tokens must be at least 32 characters (nodes mint 43-character URL-safe random tokens).
+- `card.url` must be an `https` URL with a host; anything else is rejected with 400.
+- `card.fingerprint` is required and `card.id` must be derived from it (400 otherwise). An id
+  already known with a different key is rejected with 409.
+- The requester proves it holds the key when B calls it back on approve: B pins `card.fingerprint`,
+  so a request made with someone else's card cannot complete.
+- `/a2a/accept` must carry a card whose fingerprint equals the one pinned for that peer.
 
 ## Tasks
 
 All task calls carry `Authorization: Bearer <token the callee minted>` and `X-Agent-Id: <caller id>`.
+Header names are case-insensitive. A request body is at most 1 MB and must be a JSON object.
 
 `POST /a2a/tasks`
 
@@ -58,12 +86,14 @@ Poll unfinished tasks with `GET /a2a/tasks/<id>`; a peer can only see its own ta
 
 | Code | Meaning |
 |---|---|
+| 400 | malformed body or input |
 | 401 | unknown peer id or wrong token |
 | 403 | peer not connected/blocked, or not allowed to use this skill |
-| 404 | skill not offered |
+| 404 | skill not offered, or task not found / not yours |
+| 413 | body larger than 1 MB |
 
 ## LAN discovery
 
-Nodes send `{"protocol", "id", "name", "url"}` as a UDP datagram to multicast
-`239.255.77.77:47777` every 5 s with TTL 1. Discovery grants nothing; it only
-saves you typing URLs.
+Nodes send `{"protocol", "id", "name", "url", "fingerprint"}` as a UDP datagram to multicast
+`239.255.77.77:47777` every 5 s with TTL 1. Announcements are unauthenticated: discovery grants nothing
+and its fingerprint is only a hint. Keys are verified over TLS when connecting.

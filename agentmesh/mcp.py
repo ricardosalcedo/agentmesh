@@ -13,7 +13,7 @@ import json
 import sys
 
 from . import __version__, client
-from .config import PeerStore, load_settings
+from .config import Json, PeerStore, load_settings
 
 TOOLS = [
     {
@@ -23,8 +23,10 @@ TOOLS = [
     },
     {
         "name": "mesh_ask",
-        "description": ("Send a task to another agent on the mesh. Picks the first connected peer "
-                        "that offers the skill unless `peer` is given. The input is sent to that peer."),
+        "description": (
+            "Send a task to another agent on the mesh. Picks the first connected peer "
+            "that offers the skill unless `peer` is given. The input is sent to that peer."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -38,33 +40,40 @@ TOOLS = [
 ]
 
 
-def _call(name: str, args: dict) -> str:
+def _call(name: str, args: Json) -> str:
     settings, peers = load_settings(), PeerStore()
     if name == "mesh_peers":
         client.refresh_cards(peers)
-        return json.dumps([{"id": p["id"], "name": p.get("name"), "skills": p.get("card", {}).get("skills", [])}
-                           for p in peers.connected()], indent=2)
+        return json.dumps(
+            [
+                {"id": p["id"], "name": p.get("name"), "skills": p.get("card", {}).get("skills", [])}
+                for p in peers.connected()
+            ],
+            indent=2,
+        )
     if name == "mesh_ask":
-        res = client.ask(settings, peers, args["skill"], args.get("input") or {}, args.get("peer"))
+        res = client.ask(settings, peers, args["skill"], args.get("input") or {}, peer_id=args.get("peer"))
         return json.dumps(res, indent=2)
     raise ValueError(f"unknown tool {name}")
 
 
-def handle(msg: dict) -> dict | None:
+def handle(msg: Json) -> Json | None:
     method, mid = msg.get("method"), msg.get("id")
     if mid is None:  # notification
         return None
     if method == "initialize":
-        result = {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
-                  "capabilities": {"tools": {}},
-                  "serverInfo": {"name": "agentmesh", "version": __version__}}
+        result: Json = {
+            "protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "agentmesh", "version": __version__},
+        }
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
         p = msg.get("params", {})
         try:
             result = {"content": [{"type": "text", "text": _call(p.get("name"), p.get("arguments") or {})}]}
-        except Exception as e:
+        except Exception as e:  # report tool failures to the MCP client
             result = {"content": [{"type": "text", "text": f"error: {e}"}], "isError": True}
     elif method == "ping":
         result = {}

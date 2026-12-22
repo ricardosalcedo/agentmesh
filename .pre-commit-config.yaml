@@ -1,0 +1,32 @@
+# Same checks as CI, run before each commit:  pre-commit install
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check --fix
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format
+        language: system
+        types: [python]
+      - id: mypy
+        name: mypy
+        entry: mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: bandit
+        name: bandit
+        entry: bandit -q -c pyproject.toml -r agentmesh
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: duplicate-code
+        name: duplicate code
+        entry: pylint agentmesh tests
+        language: system
+        types: [python]
+        pass_filenames: false

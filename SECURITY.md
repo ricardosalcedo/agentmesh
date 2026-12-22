@@ -1,0 +1,118 @@
+# Security
+
+## Reporting a vulnerability
+
+Please **do not open a public issue**. Report it privately through
+[GitHub security advisories](https://github.com/ricardosalcedo/agentmesh/security/advisories/new).
+Include what an attacker can do, and the steps to reproduce it. You'll get a reply
+within 7 days.
+
+Supported versions: the latest release on `main`.
+
+## Threat model
+
+A node is a network service that runs code on its owner's behalf, so the question
+is always: *who can make my node do what?*
+
+```mermaid
+flowchart LR
+    anyone["Anyone who can reach the port"] -- "read agent card<br/>send a pairing request" --> node
+    peer["Approved peer"] -- "run allowed public skills<br/>poll its own tasks" --> node
+    owner["Owner (local files + CLI)"] -- "approve, reject, allow,<br/>configure, add plugins" --> node
+    node(("Your node"))
+```
+
+| Actor | Can | Cannot |
+|---|---|---|
+| Anyone on the network | read your agent card (name, URL, skill list); submit a pairing request (max 50 pending) | run skills, see tasks, see your peers |
+| Someone on the network path (Wi-Fi, router, ISP) | see that two nodes talk, and how much | read or change the traffic; impersonate a pinned peer; steal tokens |
+| Approved peer | run the public skills you allow it; poll *its own* tasks | see other peers' tasks; run non-public or disallowed skills; re-pair while blocked |
+| Owner | everything, through local files and the CLI | — |
+
+### Protections
+
+- **Encrypted transport.** Nodes speak TLS 1.3 only; plain HTTP and older TLS versions are refused.
+- **Keys are identities.** Every node has its own key pair. Its agent id is derived from the key's
+  fingerprint, so no node can claim another node's id.
+- **Key pinning, like SSH.** A peer's key is recorded at first contact and checked on every later
+  connection, right after the TLS handshake and *before* anything is sent. If a different key
+  answers at a peer's address, the call is refused and no token leaves your machine.
+- **Out-of-band verification.** `agentmesh fingerprint` prints your key; give it to the other owner
+  through a channel you trust, and they pair with `connect <url> --fingerprint <yours>`. A mismatch
+  aborts before any request is sent. Without it, first contact is trust-on-first-use, and the CLI says so.
+- **Proof of key ownership.** A pairing request names a key; the request only completes when the
+  approver calls that key back over TLS. A copied agent card is useless to an impostor.
+- **Consent-based pairing.** Discovery and pairing requests grant nothing until the owner approves (or turns on `auto_accept`).
+- **Per-direction tokens.** On top of TLS, each pairing mints two 256-bit random tokens. Each side mints the token it checks, so a leaked token works in one direction only. Tokens are compared in constant time and only ever sent to a pinned key.
+- **Revocation.** `agentmesh reject` blocks the peer and deletes both tokens.
+- **Least privilege per peer.** `agentmesh allow <peer> skill1,skill2` restricts what a peer may run.
+- **Input validation.** Request bodies are capped at 1 MB and must be JSON objects. Peer URLs must be `https` with a host (`file://`, `http://` and similar are rejected, so a peer can't make your node read local files or downgrade to plaintext).
+- **Slow-client protection.** TLS handshakes run on each connection's own thread with a 30-second timeout, so a slow or hostile client cannot stall the node.
+- **No error leakage.** Unexpected errors return a generic 500 without a traceback.
+- **Bounded work.** Skills run on a fixed-size worker pool; task history is capped.
+- **Audit log.** Every pairing request, approval and task is appended to `~/.agentmesh/audit.log`.
+- **File permissions.** The private key (`node.key`), `peers.json` and `node.json` are written owner-only (mode 600); JSON files are written atomically.
+
+### Risky features (off by default)
+
+| Feature | Risk | Recommendation |
+|---|---|---|
+| `agent.ask` | a peer can drive your local agent, which may read files or run commands | enable only for peers you trust; restrict with `allow`; run the agent with its own permission controls |
+| `llm.*` skills | peers spend your API credits | restrict with `allow`; watch `audit.log` |
+| `auto_accept` | anyone who can reach you becomes a peer | use only on a private network, together with a narrow `default_allowed_skills` |
+| Plugins in `skills/` | plugin code runs with your full user privileges | only install plugin files you have read |
+
+### How pairing stays secure
+
+```mermaid
+sequenceDiagram
+    participant A as Alice's node
+    participant M as Attacker in the middle
+    participant B as Bob's node
+    Note over A,B: Bob told Alice his fingerprint by phone
+    A->>M: TLS handshake to Bob's address
+    M-->>A: presents the attacker's key
+    Note over A: fingerprint ≠ Bob's: abort,<br/>nothing sent, error shown
+    A->>B: TLS handshake (no attacker)
+    B-->>A: presents Bob's key
+    Note over A: fingerprint matches: pin it,<br/>send pairing request
+```
+
+### Known limitations (v0.2)
+
+- **Trust on first use.** If you pair without `--fingerprint`, an attacker who is already
+  intercepting at that exact moment could pin their own key. Compare fingerprints with the owner,
+  or use `--fingerprint`, for any peer that matters.
+- **Key loss and rotation.** Deleting `node.key` creates a new identity (new id). Peers will refuse
+  the new key until they `remove` and re-pair. There is no signed key-rotation yet.
+- **A stolen `node.key` is a stolen identity.** Protect the home directory; there is no
+  passphrase on the key and no revocation list.
+- **Binds to all interfaces** (`0.0.0.0`) so LAN peers can reach it. Firewall the port, or set
+  `"host": "127.0.0.1"` in `node.json` if only local access or a tunnel is needed.
+- **Discovery is unauthenticated.** Anyone on the LAN can announce any name; the fingerprint in an
+  announcement is a hint. Keys are verified over TLS at connect time.
+- **No rate limiting** beyond the pending-request cap, the worker pool and socket timeouts.
+- **TLS proxies must pass TLS through** (SNI passthrough / TCP mode). A proxy that terminates TLS
+  presents its own key, which pinning will (correctly) reject.
+
+## Upgrading from v0.1
+
+v0.1 sent everything, tokens included, as plain HTTP. On first start, v0.2 creates a key and
+moves the node to its key-derived id. Old pairings have no pinned key and stop working:
+`agentmesh remove <peer>` and pair again. Treat v0.1 tokens as exposed.
+
+## How the code is kept secure
+
+Every pull request runs (see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)):
+
+- **Bandit** and **Ruff's security rules** (static analysis of the Python code)
+- **CodeQL** with the `security-extended` queries (also weekly on `main`)
+- **pip-audit** (known vulnerabilities in installed dependencies)
+- **Dependency review** (blocks pull requests that add vulnerable dependencies)
+- **Dependabot** (weekly updates for Python packages and pinned GitHub Actions)
+- Regression tests for the protections above: interception (key change at a paired address), wrong
+  fingerprint on first contact, spoofed ids, plain HTTP and TLS 1.2 refused, bad tokens, unsafe URLs,
+  revocation, permissions, private key file mode
+
+GitHub Actions are pinned to full commit SHAs, and workflows run with read-only
+permissions by default.
