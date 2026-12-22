@@ -1,118 +1,13 @@
 """End-to-end: real nodes, each in its own process, home directory and port."""
 
 import json
-import os
 import socket
 import ssl
-import subprocess
-import sys
-import time
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-ZERO_FP = "0" * 64
-
-# Tests talk to nodes directly; certificate pinning is exercised through the CLI.
-_UNVERIFIED = ssl.create_default_context()
-_UNVERIFIED.check_hostname = False
-_UNVERIFIED.verify_mode = ssl.CERT_NONE
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _get(url: str) -> dict:
-    with urllib.request.urlopen(url, context=_UNVERIFIED, timeout=5) as resp:
-        return json.load(resp)
-
-
-def _post(url: str, body: dict, headers: dict | None = None) -> int:
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers=headers or {})
-    try:
-        with urllib.request.urlopen(req, context=_UNVERIFIED, timeout=5) as resp:
-            return resp.status
-    except urllib.error.HTTPError as e:
-        return e.code
-
-
-class NodeProc:
-    def __init__(self, tmp: Path, name: str, auto_accept: bool = False, port: int | None = None):
-        self.home = tmp / name
-        self.port = port or free_port()
-        self.url = f"https://127.0.0.1:{self.port}"
-        self.env = {
-            **os.environ,
-            "AGENTMESH_HOME": str(self.home),
-            "PYTHONPATH": str(ROOT),
-            "AGENTMESH_DISABLE_LLM": "1",
-        }
-        flags = ["--auto-accept"] if auto_accept else ["--manual-accept"]
-        self.cli("init", "--name", name, "--port", str(self.port), "--public-url", self.url, *flags)
-        self.start()
-
-    def start(self) -> None:
-        cmd = [sys.executable, "-m", "agentmesh.cli", "serve", "--no-discovery"]
-        self.proc = subprocess.Popen(cmd, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        for _ in range(100):
-            try:
-                self.card = _get(self.url + "/.well-known/agent.json")
-                break
-            except OSError:
-                time.sleep(0.1)
-        self.id = self.card["id"]
-        self.fingerprint = self.card["fingerprint"]
-
-    def cli(self, *args, check=True) -> str:
-        r = subprocess.run(
-            [sys.executable, "-m", "agentmesh.cli", *args],
-            env=self.env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        if check and r.returncode != 0:
-            raise AssertionError(f"{args}: {r.stdout}{r.stderr}")
-        return r.stdout + r.stderr
-
-    def peers(self) -> dict:
-        return json.loads((self.home / "peers.json").read_text())
-
-    def stop(self) -> None:
-        self.proc.terminate()
-        self.proc.wait(5)
-
-
-@pytest.fixture
-def nodes(tmp_path):
-    started = []
-
-    def make(name, **kw):
-        n = NodeProc(tmp_path, name, **kw)
-        started.append(n)
-        return n
-
-    yield make
-    for n in started:
-        n.stop()
-
-
-def pair(a: NodeProc, b: NodeProc) -> None:
-    """Pair a with b (b must auto-accept) and wait until both sides are connected."""
-    a.cli("connect", b.url, "--fingerprint", b.fingerprint)
-    for _ in range(50):
-        if a.peers().get(b.id, {}).get("status") == "connected":
-            return
-        time.sleep(0.1)
-    raise AssertionError("pairing did not complete")
-
+from helpers import ROOT, ZERO_FP, NodeProc, _post, pair
 
 # ---------------------------------------------------------------- behaviour
 
@@ -180,28 +75,6 @@ def test_plugin_skill(nodes, tmp_path):
     pair(a, b)
     res = json.loads(a.cli("ask", "text.upper", "shout"))
     assert res["result"] == {"text": "SHOUT"}
-
-
-def test_mcp_lists_tools(tmp_path):
-    env = {**os.environ, "AGENTMESH_HOME": str(tmp_path / "m"), "PYTHONPATH": str(ROOT)}
-    msgs = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
-        {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "mesh_peers", "arguments": {}}},
-    ]
-    out = subprocess.run(  # noqa: PLW1510 - exit code is checked through the replies
-        [sys.executable, "-m", "agentmesh.cli", "mcp"],
-        env=env,
-        text=True,
-        input="\n".join(json.dumps(m) for m in msgs) + "\n",
-        capture_output=True,
-        timeout=20,
-    )
-    replies = [json.loads(line) for line in out.stdout.splitlines()]
-    assert [r["id"] for r in replies] == [1, 2, 3]
-    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"mesh_peers", "mesh_ask"}
-    assert replies[2]["result"]["content"][0]["text"] == "[]"
 
 
 # ---------------------------------------------------------------- transport security
