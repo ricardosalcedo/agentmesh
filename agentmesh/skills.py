@@ -41,6 +41,7 @@ class Skill:
     handler: Handler
     public: bool = True  # advertised in the agent card and callable by peers
     available: Callable[[], bool] = field(default=_always)
+    slow: bool = False  # runs for seconds or more (a model, an agent): kept off the fast workers
 
     def card(self) -> Json:
         return {"id": self.id, "description": self.description, "input": self.input_schema}
@@ -56,9 +57,10 @@ def skill(
     *,
     public: bool = True,
     available: Callable[[], bool] = _always,
+    slow: bool = False,
 ) -> Callable[[Handler], Handler]:
     def wrap(fn: Handler) -> Handler:
-        REGISTRY[skill_id] = Skill(skill_id, description, input_schema or {}, fn, public, available)
+        REGISTRY[skill_id] = Skill(skill_id, description, input_schema or {}, fn, public, available, slow)
         return fn
 
     return wrap
@@ -162,7 +164,7 @@ def llm_skill(
         params = {**(defaults or {}), **{k: str(v) for k, v in inp.items()}}
         return {output: _claude(str(inp[input_field]), system.format_map(collections.defaultdict(str, params)))}
 
-    skill(skill_id, description, schema, available=_llm_available)(handler)
+    skill(skill_id, description, schema, available=_llm_available, slow=True)(handler)
 
 
 llm_skill(
@@ -205,6 +207,7 @@ def _agent_available() -> bool:
     "Hand a task to this node's own local agent (e.g. a CLI coding agent).",
     {"prompt": "string"},
     available=_agent_available,
+    slow=True,
 )
 def _agent_ask(inp: Json) -> Json:
     # The command comes from the owner's own config, never from the peer; the peer's

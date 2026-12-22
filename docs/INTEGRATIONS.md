@@ -1,0 +1,241 @@
+# Integrations: AgentMesh in any agent harness
+
+AgentMesh plugs into an agent harness in three layers. Use as many as your harness supports:
+
+| Layer | What it gives the agent | Works in |
+|---|---|---|
+| [MCP server](#1-mcp-server) | tools: `mesh_status`, `mesh_peers`, `mesh_discover`, `mesh_ask` | any MCP client: Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, ... |
+| [Agent Skill](#2-agent-skill) | judgment: when to delegate and when not to, how to read results | any harness that reads Agent Skills (`SKILL.md`) |
+| [Claude Code plugin](#3-claude-code-plugin) | all of the above plus `/mesh-status` and `/mesh-pair`, in one install | Claude Code |
+
+And [the other direction](#the-other-direction-your-agent-as-a-mesh-skill): any CLI agent can
+be offered to your peers as the `agent.ask` skill.
+
+## Before you start
+
+Every layer talks to a node on your machine. Set it up once:
+
+```bash
+pipx install agentmesh-node          # or: uv tool install agentmesh-node
+agentmesh init --name "$(whoami)"
+agentmesh serve                      # keep it running (a terminal, tmux, launchd, systemd...)
+```
+
+The PyPI package is **`agentmesh-node`**; the command it installs is `agentmesh` (and
+`agentmesh-node`, the same program, so `uvx agentmesh-node ...` works without installing).
+Before the first PyPI release, install from a checkout with `pip install -e .` and use
+`agentmesh mcp` wherever this page says `uvx agentmesh-node mcp`.
+
+The MCP server needs [uv](https://docs.astral.sh/uv/) for `uvx`. Desktop apps often don't
+inherit your shell's `PATH`; if a harness says `uvx` is not found, use its absolute path
+(`which uvx`). To use a non-default node directory, set `AGENTMESH_HOME` in the server's `env`.
+
+Pairing with other people is always done by you, in a terminal (see
+[the README](../README.md#quick-start) or `/mesh-pair` in Claude Code). No layer lets the agent
+pair, approve, reject or change permissions.
+
+## 1. MCP server
+
+`agentmesh mcp` is a stdio MCP server. Its tools:
+
+| Tool | Read-only | What it does |
+|---|---|---|
+| `mesh_status` | yes | this node's id, name, URL, key fingerprint, whether it is running, peer counts, hints (for example pending pairing requests) |
+| `mesh_peers` | yes | connected peers and the skills each offers (id, description, input fields) |
+| `mesh_discover` | yes | nodes recently heard on the LAN, marked `verified: false` |
+| `mesh_ask` | no: sends data to a peer | runs a skill on a peer and returns `{peer, skill, task_id, status, result, error}` |
+
+Every result has `structuredContent` matching the tool's `outputSchema`, and the same JSON as
+text. Failures (no peer offers the skill, permission denied, timeout, the peer's key changed)
+come back as tool results with `isError: true` and a message the model can act on.
+
+### Claude Code
+
+```bash
+claude mcp add agentmesh -- uvx agentmesh-node mcp                  # just you, this project
+claude mcp add --scope user agentmesh -- uvx agentmesh-node mcp     # you, every project
+```
+
+Or commit a `.mcp.json` at the project root to share it with your team:
+
+```json
+{
+  "mcpServers": {
+    "agentmesh": { "command": "uvx", "args": ["agentmesh-node", "mcp"] }
+  }
+}
+```
+
+The [plugin](#3-claude-code-plugin) does this for you and adds the skill and commands.
+
+### Claude Desktop
+
+Settings → Developer → Edit Config, or edit the file directly:
+
+- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+- Linux: `~/.config/Claude/claude_desktop_config.json`
+
+```json
+{
+  "mcpServers": {
+    "agentmesh": { "command": "uvx", "args": ["agentmesh-node", "mcp"] }
+  }
+}
+```
+
+Restart Claude Desktop after saving.
+
+### Cursor
+
+`~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project):
+
+```json
+{
+  "mcpServers": {
+    "agentmesh": { "command": "uvx", "args": ["agentmesh-node", "mcp"] }
+  }
+}
+```
+
+### VS Code (GitHub Copilot agent mode)
+
+`.vscode/mcp.json` in the workspace (or **MCP: Add Server** from the command palette).
+Note the top-level key is `servers`:
+
+```json
+{
+  "servers": {
+    "agentmesh": { "type": "stdio", "command": "uvx", "args": ["agentmesh-node", "mcp"] }
+  }
+}
+```
+
+### Codex (OpenAI)
+
+```bash
+codex mcp add agentmesh -- uvx agentmesh-node mcp
+```
+
+or in `~/.codex/config.toml` (or a trusted project's `.codex/config.toml`):
+
+```toml
+[mcp_servers.agentmesh]
+command = "uvx"
+args = ["agentmesh-node", "mcp"]
+```
+
+### Windsurf
+
+Open the MCP config file from Windsurf's MCP settings (its location has changed between
+versions; it has been `~/.codeium/windsurf/mcp_config.json`) and add:
+
+```json
+{
+  "mcpServers": {
+    "agentmesh": { "command": "uvx", "args": ["agentmesh-node", "mcp"] }
+  }
+}
+```
+
+### Any other MCP client
+
+Command `uvx`, arguments `agentmesh-node mcp`, transport stdio. Without uv:
+`pipx run agentmesh-node mcp`, or `agentmesh mcp` if the package is installed.
+
+### MCP Registry
+
+[`server.json`](../server.json) describes the server for the
+[MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.ricardosalcedo/agentmesh`,
+so registry-aware clients can install it by name once it is published (see
+[DEVELOPMENT.md](DEVELOPMENT.md#releasing)).
+
+## 2. Agent Skill
+
+[`skills/agentmesh/SKILL.md`](../skills/agentmesh/SKILL.md) follows the
+[Agent Skills](https://agentskills.io/specification) format. It teaches the agent:
+
+- when to delegate, and when not to: no secrets, no private data, nothing the user didn't
+  agree to share, and nothing it can do just as well locally;
+- how to choose a skill and peer with `mesh_peers`, and call `mesh_ask`;
+- how to read results and each kind of failure (and to **stop** if a peer's key changed);
+- that pairing and permissions are the user's call.
+
+It needs the MCP server above. Install it wherever your harness reads skills, for example:
+
+```bash
+# Claude Code, for every project (or .claude/skills/ inside one project)
+mkdir -p ~/.claude/skills && cp -r skills/agentmesh ~/.claude/skills/
+```
+
+Other harnesses that support Agent Skills take the same folder in their own skills directory;
+check the harness's documentation. On claude.ai, zip the `agentmesh` folder and upload it under
+Settings → Capabilities → Skills.
+
+## 3. Claude Code plugin
+
+The repository is also a Claude Code plugin marketplace. In Claude Code:
+
+```text
+/plugin marketplace add ricardosalcedo/agentmesh
+/plugin install agentmesh@agentmesh
+```
+
+or from a shell: `claude plugin marketplace add ricardosalcedo/agentmesh` and
+`claude plugin install agentmesh@agentmesh`.
+
+The plugin ([`plugins/agentmesh`](../plugins/agentmesh)) bundles:
+
+- the MCP server, pinned to the matching release (`uvx --from agentmesh-node==<version> agentmesh mcp`);
+- the Agent Skill above;
+- `/mesh-status`: your node, fingerprint, peers and their skills;
+- `/mesh-pair [url | peer id]`: walks **you** through pairing: shows your fingerprint, explains
+  how to verify theirs over a trusted channel, and prints the `agentmesh connect` /
+  `approve` / `reject` / `allow` commands for you to run. It never runs them.
+
+Check it locally with `claude plugin validate .` (marketplace) and
+`claude plugin validate plugins/agentmesh` (plugin).
+
+## The other direction: your agent as a mesh skill
+
+AgentMesh can also offer **your** agent harness to your peers, as the `agent.ask` skill.
+A peer sends a prompt; your node runs your agent CLI with the prompt on **stdin** (never as
+arguments, so a peer cannot inject flags) and returns what it prints. It is off until you
+turn it on:
+
+```bash
+agentmesh init --agent-command "claude -p --tools '' --strict-mcp-config --no-session-persistence"
+agentmesh serve          # restart the node to pick up the change
+```
+
+Any CLI that reads a prompt on stdin and prints the answer works. Examples:
+
+| Harness | `--agent-command` | Notes |
+|---|---|---|
+| Claude Code, answers only | `claude -p --tools '' --strict-mcp-config --no-session-persistence` | no tools at all: the safest choice |
+| Claude Code, read-only tools | `claude -p --tools Read,Grep,Glob --strict-mcp-config` | can read files under the directory the node runs in |
+| Codex | `codex exec` | check `codex exec --help` that your version reads the prompt from stdin, and use its sandbox options to limit what it can do |
+| Your own script | `/path/to/agent.sh` | read stdin, print the answer, exit non-zero on failure |
+
+The command runs in the directory where `agentmesh serve` was started, with your user's
+permissions, and times out after `AGENTMESH_AGENT_TIMEOUT` seconds (default 600). Disable it
+again with `agentmesh init --agent-command ""`.
+
+> [!WARNING]
+> From [SECURITY.md](../SECURITY.md#risky-features-off-by-default): with `agent.ask`, **a peer
+> can drive your local agent, which may read files or run commands.** Enable it only for
+> peers you trust, restrict it with `allow`, and run the agent with its own permission controls.
+
+In practice:
+
+- **Give the agent as few tools as the job needs.** Prompts from peers are untrusted input;
+  treat them like a prompt injection attempt. Never use a mode that skips permission prompts
+  (such as `--dangerously-skip-permissions` or `bypassPermissions`).
+- **Run the node from an empty or dedicated directory**, not from a project with secrets.
+- **Keep the mesh out of the loop:** `--strict-mcp-config` stops the agent loading your MCP
+  servers, including AgentMesh itself (which would let a peer make your agent call other peers).
+- **Grant it per peer.** New peers get `default_allowed_skills` (all public skills unless you
+  changed it in `node.json`). Limit each peer:
+  `agentmesh allow <peer> echo,text.stats` for most, and add `agent.ask` only for those you trust.
+- **Watch it.** Every task is in `~/.agentmesh/audit.log`. Peers' prompts may also use your
+  agent's paid API quota.

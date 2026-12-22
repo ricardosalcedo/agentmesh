@@ -24,6 +24,7 @@ Every check that CI runs also runs locally, with the same configuration from
 | Secure code | Bandit + Ruff `S` rules | `bandit -c pyproject.toml -r agentmesh` |
 | Safe dependencies | pip-audit | `pip-audit --skip-editable` |
 | Working code | pytest, 75% coverage minimum, including node subprocesses | `pytest --cov` |
+| Behaviour under load | 16-node swarm simulation with checked invariants (no API calls) | `python tools/swarm.py` |
 
 Run everything at once:
 
@@ -49,18 +50,19 @@ in the pull request.
 
 ```mermaid
 flowchart LR
-    pr(["push / pull request"]) --> quality & security & test & codeql & deps
+    pr(["push / pull request"]) --> quality & security & test & swarm & codeql & deps
     quality["quality<br/>ruff · format · mypy · DRY"]
     security["security<br/>bandit · pip-audit"]
-    test["test matrix<br/>Ubuntu + macOS<br/>Python 3.10 – 3.13<br/>coverage ≥ 75%"]
+    test["test matrix<br/>Ubuntu: Python 3.10 – 3.13<br/>macOS: Python 3.12<br/>coverage ≥ 75%"]
+    swarm["swarm<br/>16 nodes · simulated agents<br/>5 scenarios, $0"]
     codeql["CodeQL<br/>security-extended"]
     deps["dependency review<br/>(pull requests only)"]
-    quality & security & test --> build["build<br/>wheel + sdist · twine check<br/>install smoke test"]
+    quality & security & test & swarm --> build["build<br/>wheel + sdist · twine check<br/>install smoke test"]
 ```
 
 | Workflow | When | What |
 |---|---|---|
-| `ci.yml` | every push to `main` and every pull request | quality, security, test matrix (8 jobs), build |
+| `ci.yml` | every push to `main` and every pull request | quality, security, test matrix (5 jobs), swarm simulation, build |
 | `codeql.yml` | push, pull request, weekly | GitHub's semantic security analysis of the Python code and the workflows |
 | `dependency-review.yml` | pull requests | fails if a change adds a dependency with a moderate-or-worse known vulnerability |
 | Dependabot | weekly | grouped update PRs for Python packages and GitHub Actions |
@@ -75,12 +77,83 @@ repository settings and require the `CI` jobs and `CodeQL`.
   each with its own `AGENTMESH_HOME` and port, and drives them through the CLI.
   LLM skills are disabled with `AGENTMESH_DISABLE_LLM=1`, so tests never call an API.
 
+- `tests/test_swarm.py`: a 6-node swarm (below) on every test run, about 7 seconds.
+
 Coverage includes the node subprocesses (`patch = ["subprocess"]` in
 `pyproject.toml`). Nodes stop on SIGTERM cleanly, so their coverage is saved.
 
+## Swarm simulation
+
+[`tools/swarm.py`](../tools/swarm.py) starts many real nodes on localhost, pairs them over a
+random graph with verified fingerprints, and gives each node a simulated agent that drives
+it through `agentmesh mcp`, the way an agent harness would. It costs nothing: LLM skills
+are off, and `agent.ask` runs [`tools/sim_agent.py`](../tools/sim_agent.py), a stub with
+random latency and a 10% crash rate. Nodes bind `127.0.0.1` with discovery off, so nothing
+leaves the machine. Nodes (40), tasks (200 per agent) and time are capped.
+
+| Scenario | Must hold |
+|---|---|
+| steady | every agent sends tasks to skills its peers offer; every completed result is correct, nothing hangs |
+| churn | two nodes stop mid-traffic; callers fail over or get a clear error |
+| permissions | owners restrict a peer to `echo`; `agent.ask` is denied, `echo` still works |
+| interception | an impostor with a new key answers at a node's address; every caller refuses ("key changed") and the impostor receives no task |
+| flood | one peer fires 60 tasks at a node at once; it is rate-limited while a polite neighbour keeps getting answers |
+
+```bash
+python tools/swarm.py --nodes 16 --tasks 25 --seed 7
+```
+
+It exits 1 if any of these breaks, and writes `swarm-report.json` with outcomes, latency
+and which node served what. CI runs it on every pull request with the run number as the
+seed, so each run tries a different graph; the seed is in the report, to reproduce a failure.
+
 ## Releasing
 
-1. Bump `version` in `pyproject.toml` and `__version__` in `agentmesh/__init__.py`
-   (and `PROTOCOL_VERSION` if the wire format changed).
+Releases are published to PyPI as **`agentmesh-node`** by
+[`.github/workflows/release.yml`](../.github/workflows/release.yml), using
+[trusted publishing](https://docs.pypi.org/trusted-publishers/): GitHub proves to PyPI which
+workflow is running (OpenID Connect), so no API token is stored anywhere.
+
+On every `v*` tag the workflow runs the whole CI pipeline (`ci.yml`) on that commit, checks
+that the tag matches the built version, and uploads the exact wheel and sdist that CI built
+and tested, with [PEP 740](https://peps.python.org/pep-0740/) attestations. All actions are
+pinned to commit SHAs, and only the publish job can request an identity token.
+
+### One-time setup (repository owner)
+
+1. **PyPI.** Sign in at pypi.org (with 2FA), open *Your account → Publishing → Add a new
+   pending publisher*, and enter:
+   - PyPI project name: `agentmesh-node`
+   - Owner: `ricardosalcedo`, repository: `agentmesh`
+   - Workflow name: `release.yml`
+   - Environment name: `pypi`
+
+   A pending publisher does **not** reserve the name: anyone can still register it until the
+   first upload creates the project, so publish the first release soon after.
+2. **GitHub.** *Settings → Environments → New environment* `pypi`. Add yourself as a
+   *required reviewer*, so every release waits for a click, and under *Deployment branches and
+   tags* allow only tags matching `v*`.
+3. Optionally, protect tags: *Settings → Rules → Rulesets*, target tags `v*`, restrict creation
+   to maintainers.
+
+### Each release
+
+1. Bump the version everywhere it is pinned; `tests/test_integrations.py` fails if any differ:
+   `pyproject.toml`, `agentmesh/__init__.py` (and `PROTOCOL_VERSION` if the wire format
+   changed), `server.json` (twice), `plugins/agentmesh/.claude-plugin/plugin.json`,
+   `plugins/agentmesh/.mcp.json`, `.claude-plugin/marketplace.json`, and the `version` in both
+   copies of `SKILL.md`.
 2. Merge to `main` with green CI.
-3. Tag `vX.Y.Z`; the `build` job's `dist` artifact is the release package.
+3. Tag and push: `git tag v0.3.0 && git push origin v0.3.0`. Approve the `pypi` deployment.
+4. **MCP Registry** (after PyPI has the release, whose description carries the
+   `mcp-name: io.github.ricardosalcedo/agentmesh` line the registry checks):
+
+   ```bash
+   brew install mcp-publisher        # or a release binary from github.com/modelcontextprotocol/registry
+   mcp-publisher login github
+   mcp-publisher publish             # reads server.json
+   ```
+
+The Claude Code plugin needs no publishing step: users get it from this repository's
+marketplace (`.claude-plugin/marketplace.json`), and `/plugin marketplace update` picks up
+new versions from `main`.

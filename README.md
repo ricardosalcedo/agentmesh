@@ -10,6 +10,13 @@
 node that (1) makes your local agent available to the people you approve, and
 (2) lets your agent send requests for common tasks to theirs.
 
+It plugs into any agent harness: an **MCP server** (Claude Code, Claude Desktop, Cursor,
+VS Code, Codex, Windsurf, ...), an **Agent Skill**, and a **Claude Code plugin**. See
+[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
+
+<!-- MCP registry ownership check; keep in sync with server.json -->
+<!-- mcp-name: io.github.ricardosalcedo/agentmesh -->
+
 ```mermaid
 flowchart LR
     subgraph you["Your machine"]
@@ -31,10 +38,13 @@ flowchart LR
 ## Quick start
 
 ```bash
-pip install -e .            # or: pip install -e ".[llm]" for the Claude-powered skills
+pipx install agentmesh-node  # or: uv tool install agentmesh-node; add [llm] for the Claude-powered skills
 agentmesh init --name alice
 agentmesh serve
 ```
+
+The PyPI package is `agentmesh-node` (the name `agentmesh` belongs to another project); the
+command it installs is `agentmesh`. From a checkout, or before the first PyPI release: `pip install -e .`.
 
 On another machine (or another terminal with `AGENTMESH_HOME=/tmp/bob agentmesh init --port 7778`):
 
@@ -100,14 +110,30 @@ def upper(inp):
 
 Restart `agentmesh serve`; the skill shows up in your agent card and peers can call it.
 
-## Using the mesh from your agent (MCP)
+## Using the mesh from your agent
 
-```bash
-claude mcp add agentmesh -- agentmesh mcp
+Claude Code, as a plugin (MCP server + skill + `/mesh-status` and `/mesh-pair`):
+
+```text
+/plugin marketplace add ricardosalcedo/agentmesh
+/plugin install agentmesh@agentmesh
 ```
 
-Your agent gets two tools: `mesh_peers` (who's connected and what they offer) and
-`mesh_ask` (send a task). Pairing is not exposed to the agent: who to trust stays a human decision.
+Any MCP client, as a server (here Claude Code; snippets for other harnesses are in
+[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)):
+
+```bash
+claude mcp add agentmesh -- uvx agentmesh-node mcp
+```
+
+Your agent gets four tools: `mesh_status` (this node), `mesh_peers` (who's connected and what
+they offer), `mesh_discover` (unverified LAN announcements) and `mesh_ask` (send a task).
+Pairing, approval and permissions are not exposed to the agent: who to trust stays a human
+decision. The [Agent Skill](skills/agentmesh/SKILL.md) teaches an agent when to delegate and
+when not to (secrets, private data, anything the user didn't agree to share).
+
+The other direction, letting peers use *your* agent CLI (`claude -p`, `codex exec`, ...) as the
+`agent.ask` skill, is covered in [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#the-other-direction-your-agent-as-a-mesh-skill).
 
 ## Commands
 
@@ -153,7 +179,7 @@ pre-commit run --all-files && pytest --cov
 ```
 
 Every pull request is checked for lint, formatting, strict typing, duplicated code,
-security issues, vulnerable dependencies and test coverage on Linux and macOS with
-Python 3.10 to 3.13. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+security issues, vulnerable dependencies and test coverage on Linux with
+Python 3.10 to 3.13, and on macOS. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 Contributions welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Licensed MIT.

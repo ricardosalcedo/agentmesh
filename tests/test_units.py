@@ -105,3 +105,21 @@ def test_http_refuses_unpinned_calls():
 
     with pytest.raises(client.MeshError, match="pinned"):
         client.http("GET", "https://127.0.0.1:1/", pin="")
+
+
+def test_node_start_does_no_reverse_dns_lookup(monkeypatch):
+    """HTTPServer resolves its bind address by default, which can stall startup for minutes."""
+    import socket
+
+    from agentmesh.server import _TLSServer
+
+    def no_dns(*_):
+        raise AssertionError("reverse DNS lookup at startup")
+
+    monkeypatch.setattr(socket, "getfqdn", no_dns)
+    server = _TLSServer(("127.0.0.1", 0), object)
+    try:
+        assert server.server_name == "127.0.0.1"
+        assert server.server_port > 0
+    finally:
+        server.server_close()

@@ -3,14 +3,16 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agentmesh"
-version = "0.2.0"
+# "agentmesh" on PyPI belongs to another project; the command and import name stay `agentmesh`.
+name = "agentmesh-node"
+version = "0.3.0"
 description = "Peer-to-peer agent-to-agent network: share your local agent, ask other agents for common tasks."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["cryptography>=42"]  # node keys and TLS certificates
+keywords = ["agents", "a2a", "mcp", "peer-to-peer", "claude", "llm"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
@@ -37,6 +39,8 @@ dev = [
 
 [project.scripts]
 agentmesh = "agentmesh.cli:main"
+# Same command under the package name, so `uvx agentmesh-node mcp` and `pipx run agentmesh-node mcp` work.
+agentmesh-node = "agentmesh.cli:main"
 
 [tool.setuptools]
 packages = ["agentmesh"]
