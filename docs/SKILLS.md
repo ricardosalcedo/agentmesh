@@ -1,0 +1,85 @@
+# Writing skills
+
+A skill is one task your node offers to peers: a Python function that takes a JSON
+object and returns something JSON-serializable.
+
+## Your first skill
+
+```python
+# ~/.agentmesh/skills/upper.py
+from agentmesh.skills import skill
+
+
+@skill("text.upper", "Upper-case a string.", {"text": "string"})
+def upper(inp):
+    return {"text": inp["text"].upper()}
+```
+
+Restart `agentmesh serve`. The skill appears in your agent card, and connected peers can run it:
+
+```bash
+agentmesh ask text.upper "hello"     # from a peer
+```
+
+## The decorator
+
+```python
+@skill(skill_id, description, input_schema=None, *, public=True, available=_always)
+```
+
+| Argument | Meaning |
+|---|---|
+| `skill_id` | unique name. Use `area.action` (`text.upper`, `code.review`) |
+| `description` | one line shown to peers and to agents using `mesh_peers`. Say what it does and returns |
+| `input_schema` | a short description of the expected input fields (informational) |
+| `public` | `False` keeps the skill off the network (local-only helper) |
+| `available` | function returning `bool`, checked on every request. Use it to hide a skill whose requirements are missing (no API key, tool not installed) |
+
+## How a skill runs
+
+```mermaid
+flowchart LR
+    req["peer request"] --> auth{"authenticated<br/>and allowed?"}
+    auth -- no --> deny["401 / 403 / 404"]
+    auth -- yes --> pool["worker pool"] --> fn["your function(input)"]
+    fn -- returns --> ok["task: completed + result"]
+    fn -- raises --> err["task: failed + 'ErrorType: message'"]
+```
+
+- Raise an exception to report a failure; its message is sent to the caller.
+  Never put secrets in error messages.
+- Skills run on worker threads; keep them thread-safe.
+- A caller waits up to its own timeout (default 120 s from the CLI).
+
+## Guidelines
+
+- **Treat input as untrusted.** It comes from another machine. Validate types,
+  cap sizes, and never pass input to a shell, `eval`, or a file path without checks.
+- **Return small, structured results.** A dict with named fields is easier for
+  other agents to use than a long string.
+- **Cost and side effects belong to you.** Anything that spends money, writes files
+  or contacts other services should be limited with `agentmesh allow`, or default
+  to off through `available`.
+- **One job per skill.** Two small skills route better than one with a mode flag.
+
+## Built-in LLM skills
+
+The `llm.*` skills are defined with a small helper that sends one input field to
+Claude with a fixed instruction. To add your own in a plugin:
+
+```python
+from agentmesh.skills import llm_skill
+
+llm_skill(
+    "llm.headline",
+    "Write a headline for a text.",
+    {"text": "string"},
+    input_field="text",
+    output="headline",
+    system="Write one headline, under 12 words, for the user's text. Output only the headline.",
+)
+```
+
+They use `claude-opus-5-5` by default (override with `AGENTMESH_MODEL`) and need
+`pip install "agentmesh[llm]"` plus credentials (`ant auth login` or `ANTHROPIC_API_KEY`)
+on the serving node.

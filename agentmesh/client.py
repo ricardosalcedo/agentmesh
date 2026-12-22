@@ -2,109 +2,223 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import ssl
 import time
-import urllib.error
-import urllib.request
+from http.client import HTTPException, HTTPSConnection
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import PROTOCOL_VERSION
-from .config import CONNECTED, OUTGOING, PENDING, PeerStore, Settings, new_token
+from .config import CONNECTED, OUTGOING, PENDING, InvalidURLError, Json, PeerStore, Settings, check_url, new_token
+from .identity import (
+    IdentityError,
+    client_context,
+    display_fingerprint,
+    fingerprint_of_cert,
+    fingerprints_match,
+    node_id,
+    normalize_fingerprint,
+)
 from .skills import public_skills
+
+MAX_SERVER_WAIT = 25  # seconds a node will hold a task request open
 
 
 class MeshError(RuntimeError):
     pass
 
 
-def http(method: str, url: str, body: Any = None, token: str | None = None,
-         agent_id: str | None = None, timeout: float = 30) -> Any:
-    data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("Content-Type", "application/json")
-    req.add_header("X-AgentMesh-Protocol", PROTOCOL_VERSION)
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    if agent_id:
-        req.add_header("X-Agent-Id", agent_id)
+class KeyMismatchError(MeshError):
+    """The peer presented a different key than the one we pinned: possible interception."""
+
+
+def _checked(url: str) -> str:
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read() or b"null")
-    except urllib.error.HTTPError as e:
-        try:
-            detail = json.loads(e.read()).get("error", e.reason)
-        except Exception:
-            detail = e.reason
-        raise MeshError(f"{url}: {e.code} {detail}") from None
-    except urllib.error.URLError as e:
-        raise MeshError(f"{url}: {e.reason}") from None
+        return check_url(url)
+    except InvalidURLError as e:
+        raise MeshError(str(e)) from None
 
 
-def agent_card(settings: Settings) -> dict:
+def _error_detail(raw: bytes, default: str) -> str:
+    try:
+        return str(json.loads(raw).get("error", default))
+    except (ValueError, AttributeError):
+        return default
+
+
+def _request(
+    method: str, url: str, body: Any, *, pin: str | None, token: str | None, agent_id: str | None, timeout: float
+) -> tuple[Any, str]:
+    """One JSON request over TLS 1.3. Returns (response, fingerprint the server presented).
+
+    When `pin` is given, the server's key is checked against it right after the TLS
+    handshake, before any request bytes (and so any token) are sent.
+    """
+    parts = urlsplit(_checked(url))
+    conn = HTTPSConnection(parts.hostname or "", parts.port or 443, timeout=timeout, context=client_context())
+    try:
+        conn.connect()
+        der = conn.sock.getpeercert(binary_form=True) if isinstance(conn.sock, ssl.SSLSocket) else None
+        if not der:
+            raise MeshError(f"{url}: server presented no certificate")
+        observed = fingerprint_of_cert(der)
+        if pin is not None and not fingerprints_match(observed, pin):
+            raise KeyMismatchError(
+                f"{url}: the node's key changed. Expected {display_fingerprint(pin)}, "
+                f"got {display_fingerprint(observed)}. Someone may be intercepting the connection; "
+                "nothing was sent. If the owner really replaced the key, remove and re-pair the peer."
+            )
+        headers = {"Content-Type": "application/json", "X-AgentMesh-Protocol": PROTOCOL_VERSION}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if agent_id:
+            headers["X-Agent-Id"] = agent_id
+        data = None if body is None else json.dumps(body).encode()
+        conn.request(method, (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), data, headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 400:
+            raise MeshError(f"{url}: {resp.status} {_error_detail(raw, resp.reason)}")
+        return json.loads(raw or b"null"), observed
+    except (OSError, HTTPException, ValueError) as e:
+        raise MeshError(f"{url}: {e}") from None
+    finally:
+        conn.close()
+
+
+def http(
+    method: str,
+    url: str,
+    body: Any = None,
+    *,
+    pin: str,
+    token: str | None = None,
+    agent_id: str | None = None,
+    timeout: float = 30,
+) -> Any:
+    """JSON request to a node whose key fingerprint we already know. Raises MeshError on any failure."""
+    if not pin:
+        raise MeshError("refusing to call a node without a pinned key fingerprint")
+    return _request(method, url, body, pin=pin, token=token, agent_id=agent_id, timeout=timeout)[0]
+
+
+def agent_card(settings: Settings) -> Json:
     return {
         "protocol": PROTOCOL_VERSION,
         "id": settings.id,
         "name": settings.name,
         "url": settings.url,
+        "fingerprint": settings.fingerprint,
         "skills": [s.card() for s in public_skills()],
     }
 
 
-def fetch_card(url: str) -> dict:
-    return http("GET", url.rstrip("/") + "/.well-known/agent.json", timeout=10)
+def fetch_card(url: str, pin: str | None = None) -> Json:
+    """Fetch and verify a node's agent card.
+
+    With `pin=None` this is trust-on-first-use: whatever key the node presents is
+    returned in the card for the caller to record. Either way the card must match
+    the TLS key: its fingerprint field, and the id derived from it.
+    """
+    card, observed = _request(
+        "GET", url.rstrip("/") + "/.well-known/agent.json", None, pin=pin, token=None, agent_id=None, timeout=10
+    )
+    if not isinstance(card, dict):
+        raise MeshError(f"{url}: not an agent card")
+    if card.get("fingerprint") != observed or card.get("id") != node_id(observed):
+        raise MeshError(f"{url}: agent card does not match the node's TLS key")
+    return card
+
+
+def peer_call(settings: Settings, peer: Json, method: str, path: str, body: Any = None) -> Any:
+    """Authenticated request to a paired peer, pinned to its key."""
+    if not peer.get("fingerprint"):
+        raise MeshError(f"peer {peer['id']} has no pinned key (paired before v0.2): remove it and pair again")
+    return http(
+        method, peer["url"] + path, body, pin=peer["fingerprint"], token=peer["token_out"], agent_id=settings.id
+    )
 
 
 # ---- pairing ---------------------------------------------------------------
 
-def request_connection(settings: Settings, peers: PeerStore, url: str, note: str = "") -> dict:
-    """Ask the node at `url` to pair with us. They must approve (unless auto_accept)."""
-    url = url.rstrip("/")
-    card = fetch_card(url)
+
+def request_connection(
+    settings: Settings, peers: PeerStore, url: str, note: str = "", fingerprint: str | None = None
+) -> Json:
+    """Ask the node at `url` to pair with us. They must approve (unless auto_accept).
+
+    Pass the `fingerprint` the other owner gave you to rule out interception on first
+    contact; without it, the key seen now is trusted and pinned (like SSH).
+    """
+    url = _checked(url)
+    try:
+        expected = normalize_fingerprint(fingerprint) if fingerprint else None
+    except IdentityError as e:
+        raise MeshError(str(e)) from None
+    card = fetch_card(url, pin=expected)
     if card["id"] == settings.id:
         raise MeshError("that is this node")
     token_in = new_token()  # what they will present when calling us
-    peers.put(card["id"], {"name": card["name"], "url": url, "card": card, "status": OUTGOING,
-                           "token_in": token_in, "allowed": list(settings.default_allowed_skills)})
-    http("POST", url + "/a2a/connect", {"card": agent_card(settings), "token": token_in, "note": note})
-    return peers.get(card["id"])
+    peers.put(
+        card["id"],
+        {
+            "name": card["name"],
+            "url": url,
+            "card": card,
+            "fingerprint": card["fingerprint"],
+            "verified": expected is not None,
+            "status": OUTGOING,
+            "token_in": token_in,
+            "allowed": list(settings.default_allowed_skills),
+        },
+    )
+    connect_body = {"card": agent_card(settings), "token": token_in, "note": note}
+    http("POST", url + "/a2a/connect", connect_body, pin=card["fingerprint"])
+    return peers.get(card["id"]) or {}
 
 
-def approve(settings: Settings, peers: PeerStore, peer_id: str) -> dict:
+def approve(settings: Settings, peers: PeerStore, peer_id: str) -> Json:
     """Approve a pending request: mint our token for them and hand it over."""
     peer = peers.get(peer_id)
     if not peer or peer.get("status") != PENDING:
         raise MeshError(f"no pending request from {peer_id}")
     token_in = new_token()
-    http("POST", peer["url"] + "/a2a/accept",
-         {"card": agent_card(settings), "token": token_in},
-         token=peer["token_out"], agent_id=settings.id)
+    peer_call(settings, peer, "POST", "/a2a/accept", {"card": agent_card(settings), "token": token_in})
     return peers.put(peer_id, {"status": CONNECTED, "token_in": token_in, "connected_at": time.time()})
 
 
 # ---- tasks -----------------------------------------------------------------
 
-def send_task(settings: Settings, peer: dict, skill_id: str, payload: dict, wait: float = 60) -> dict:
+
+def send_task(settings: Settings, peer: Json, skill_id: str, payload: Json, wait: float = 60) -> Json:
     """Send a task and wait (polling) up to `wait` seconds for the result."""
     if peer.get("status") != CONNECTED:
         raise MeshError(f"peer {peer['id']} is {peer.get('status')}, not connected")
-    auth = dict(token=peer["token_out"], agent_id=settings.id)
-    task = http("POST", peer["url"] + "/a2a/tasks",
-                {"skill": skill_id, "input": payload, "wait": min(wait, 25)}, **auth)
+    body = {"skill": skill_id, "input": payload, "wait": min(wait, MAX_SERVER_WAIT)}
+    task: Json = peer_call(settings, peer, "POST", "/a2a/tasks", body)
     deadline = time.time() + wait
-    while task["status"] in ("queued", "running") and time.time() < deadline:
+    while task["status"] in {"queued", "running"} and time.time() < deadline:
         time.sleep(0.5)
-        task = http("GET", f"{peer['url']}/a2a/tasks/{task['id']}", **auth)
+        task = peer_call(settings, peer, "GET", f"/a2a/tasks/{task['id']}")
     task["peer"] = peer["id"]
     return task
 
 
-def peers_with_skill(peers: PeerStore, skill_id: str) -> list[dict]:
-    return [p for p in peers.connected()
-            if any(s["id"] == skill_id for s in p.get("card", {}).get("skills", []))]
+def peers_with_skill(peers: PeerStore, skill_id: str) -> list[Json]:
+    return [p for p in peers.connected() if any(s["id"] == skill_id for s in p.get("card", {}).get("skills", []))]
 
 
-def ask(settings: Settings, peers: PeerStore, skill_id: str, payload: dict,
-        peer_id: str | None = None, wait: float = 60) -> dict:
+def ask(
+    settings: Settings,
+    peers: PeerStore,
+    skill_id: str,
+    payload: Json,
+    *,
+    peer_id: str | None = None,
+    wait: float = 60,
+) -> Json:
     """Route a task to a specific peer, or to the first connected peer offering the skill."""
     if peer_id:
         peer = peers.get(peer_id)
@@ -120,18 +234,20 @@ def ask(settings: Settings, peers: PeerStore, skill_id: str, payload: dict,
     for peer in candidates:
         try:
             result = send_task(settings, peer, skill_id, payload, wait)
-            if result["status"] == "completed" or peer_id:
-                return result
-            errors.append(f"{peer['id']}: {result.get('error')}")
         except MeshError as e:
             errors.append(str(e))
+            continue
+        if result["status"] == "completed" or peer_id:
+            return result
+        errors.append(f"{peer['id']}: {result.get('error')}")
     raise MeshError("all candidates failed: " + "; ".join(errors))
 
 
 def refresh_cards(peers: PeerStore) -> None:
     """Re-read connected peers' agent cards so we know their current skills."""
     for peer in peers.connected():
-        try:
-            peers.put(peer["id"], {"card": fetch_card(peer["url"]), "last_seen": time.time()})
-        except MeshError:
-            pass
+        if not peer.get("fingerprint"):
+            continue  # paired before keys existed; peer_call explains how to fix it
+        with contextlib.suppress(MeshError):
+            card = fetch_card(peer["url"], pin=peer["fingerprint"])
+            peers.put(peer["id"], {"card": card, "last_seen": time.time()})

@@ -7,18 +7,36 @@ import os
 import secrets
 import socket
 import threading
-import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+from .identity import Identity, load_or_create
+
+Json = dict[str, Any]
 
 DEFAULT_PORT = 7777
+# A node exists to be reachable by LAN peers; see SECURITY.md for exposure guidance.
+ALL_INTERFACES = "0.0.0.0"  # noqa: S104  # nosec B104
 
 # Peer states
-PENDING = "pending"      # they asked to connect; waiting for our approval
-OUTGOING = "outgoing"    # we asked them; waiting for their approval
+PENDING = "pending"  # they asked to connect; waiting for our approval
+OUTGOING = "outgoing"  # we asked them; waiting for their approval
 CONNECTED = "connected"
 BLOCKED = "blocked"
+
+
+class InvalidURLError(ValueError):
+    pass
+
+
+def check_url(url: str) -> str:
+    """Accept only https URLs with a host. Peer URLs come from untrusted input."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise InvalidURLError(f"not an https URL: {url!r} (nodes only speak TLS)")
+    return url.rstrip("/")
 
 
 def home() -> Path:
@@ -33,7 +51,7 @@ def lan_ip() -> str:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("10.255.255.255", 1))
-        return s.getsockname()[0]
+        return str(s.getsockname()[0])
     except OSError:
         return "127.0.0.1"
     finally:
@@ -44,17 +62,18 @@ def new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def _read(path: Path, default: Any) -> Any:
+def read_json(path: Path, default: Any) -> Any:
     try:
         return json.loads(path.read_text())
     except FileNotFoundError:
         return default
 
 
-def _write(path: Path, data: Any) -> None:
+def write_json(path: Path, data: Any) -> None:
+    """Atomic write, owner-only permissions (files may hold bearer tokens)."""
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
-    os.chmod(tmp, 0o600)  # files hold bearer tokens
+    os.chmod(tmp, 0o600)
     tmp.replace(path)
 
 
@@ -62,31 +81,45 @@ def _write(path: Path, data: Any) -> None:
 class Settings:
     id: str
     name: str
-    host: str = "0.0.0.0"
+    host: str = ALL_INTERFACES
     port: int = DEFAULT_PORT
     public_url: str = ""
-    auto_accept: bool = False          # accept every connection request without asking
-    discovery: bool = True             # announce/listen on the LAN via UDP multicast
+    auto_accept: bool = False  # accept every connection request without asking
+    discovery: bool = True  # announce/listen on the LAN via UDP multicast
     agent_command: list[str] = field(default_factory=list)  # e.g. ["claude", "-p"]; empty = agent.ask disabled
     default_allowed_skills: list[str] = field(default_factory=lambda: ["*"])
 
     @property
     def url(self) -> str:
-        return self.public_url or f"http://{lan_ip()}:{self.port}"
+        return self.public_url or f"https://{lan_ip()}:{self.port}"
+
+    @property
+    def identity(self) -> Identity:
+        return load_or_create(home())
+
+    @property
+    def fingerprint(self) -> str:
+        return self.identity.fingerprint
 
 
 def load_settings() -> Settings:
+    """Load node.json, creating it (and the node's key pair) on first use.
+
+    The id always comes from the key, so a node created before keys existed is
+    migrated to its key-derived id here.
+    """
     path = home() / "node.json"
-    data = _read(path, None)
-    if data is None:
-        data = asdict(Settings(id=f"agent-{uuid.uuid4().hex[:12]}", name=socket.gethostname()))
-        _write(path, data)
+    node_id = load_or_create(home()).id
+    data = read_json(path, None) or asdict(Settings(id=node_id, name=socket.gethostname()))
+    if data.get("id") != node_id or not path.exists():
+        data["id"] = node_id
+        write_json(path, data)
     known = Settings.__dataclass_fields__.keys()
     return Settings(**{k: v for k, v in data.items() if k in known})
 
 
 def save_settings(settings: Settings) -> None:
-    _write(home() / "node.json", asdict(settings))
+    write_json(home() / "node.json", asdict(settings))
 
 
 class PeerStore:
@@ -102,27 +135,40 @@ class PeerStore:
     def __init__(self, path: Path | None = None):
         self.path = path or home() / "peers.json"
 
-    def all(self) -> dict[str, dict]:
+    def all(self) -> dict[str, Json]:
         with self._lock:
-            return _read(self.path, {})
+            peers: dict[str, Json] = read_json(self.path, {})
+            return peers
 
-    def get(self, peer_id: str) -> dict | None:
+    def get(self, peer_id: str) -> Json | None:
         return self.all().get(peer_id)
 
-    def put(self, peer_id: str, record: dict) -> dict:
+    def put(self, peer_id: str, record: Json) -> Json:
         with self._lock:
             peers = self.all()
             merged = {**peers.get(peer_id, {}), **record, "id": peer_id}
             peers[peer_id] = merged
-            _write(self.path, peers)
+            write_json(self.path, peers)
             return merged
+
+    def block(self, peer_id: str) -> Json:
+        """Revoke both tokens and refuse future requests from this peer."""
+        with self._lock:
+            peers = self.all()
+            record = {k: v for k, v in peers.get(peer_id, {}).items() if k not in {"token_in", "token_out"}}
+            peers[peer_id] = {**record, "id": peer_id, "status": BLOCKED}
+            write_json(self.path, peers)
+            return peers[peer_id]
 
     def remove(self, peer_id: str) -> bool:
         with self._lock:
             peers = self.all()
             found = peers.pop(peer_id, None) is not None
-            _write(self.path, peers)
+            write_json(self.path, peers)
             return found
 
-    def connected(self) -> list[dict]:
-        return [p for p in self.all().values() if p.get("status") == CONNECTED]
+    def with_status(self, status: str) -> list[Json]:
+        return [p for p in self.all().values() if p.get("status") == status]
+
+    def connected(self) -> list[Json]:
+        return self.with_status(CONNECTED)

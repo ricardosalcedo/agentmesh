@@ -1,22 +1,29 @@
 # AgentMesh
 
+[![CI](https://github.com/ricardosalcedo/agentmesh/actions/workflows/ci.yml/badge.svg)](https://github.com/ricardosalcedo/agentmesh/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/ricardosalcedo/agentmesh/actions/workflows/codeql.yml/badge.svg)](https://github.com/ricardosalcedo/agentmesh/actions/workflows/codeql.yml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![Encrypted: TLS 1.3](https://img.shields.io/badge/transport-TLS%201.3%20%2B%20key%20pinning-brightgreen)
+
 **A peer-to-peer network for AI agents.** Install it, and your machine runs a small
 node that (1) makes your local agent available to the people you approve, and
 (2) lets your agent send requests for common tasks to theirs.
 
-```
- ┌──────────── your machine ────────────┐          ┌──────── a peer's machine ────────┐
- │  your agent (Claude Code, a script…) │          │                                   │
- │        │  MCP: mesh_ask / mesh_peers │          │                                   │
- │        ▼                             │  HTTP +  │                                   │
- │  agentmesh node ◄──── pairing ─────────bearer───────► agentmesh node              │
- │   skills: echo, text.stats,          │  tokens  │   skills: llm.summarize,          │
- │           llm.*, agent.ask, plugins  │          │           agent.ask, plugins …    │
- └──────────────────────────────────────┘          └───────────────────────────────────┘
-          ▲ UDP multicast: nodes on the same LAN find each other automatically
+```mermaid
+flowchart LR
+    subgraph you["Your machine"]
+        agent["Your agent"] -- "MCP: mesh_ask" --> nodeA["agentmesh node<br/>skills: echo, text.stats,<br/>llm.*, agent.ask, plugins"]
+    end
+    subgraph peer["A peer's machine"]
+        nodeB["agentmesh node<br/>skills: llm.summarize,<br/>agent.ask, plugins"]
+    end
+    nodeA <-- "pairing + tasks<br/>(TLS 1.3, pinned keys)" --> nodeB
+    nodeA <-. "LAN discovery" .-> nodeB
 ```
 
-- **Zero dependencies.** Pure Python 3.10+ standard library. `anthropic` is optional, for the LLM skills.
+- **Encrypted and authenticated.** Every connection is TLS 1.3. Each node's identity is its own key, pinned like SSH, so traffic can't be read and peers can't be impersonated.
+- **Light.** Python 3.10+ with one dependency (`cryptography`, for keys and certificates). `anthropic` is optional, for the LLM skills.
 - **Consent first.** Discovery only *finds* nodes. Nothing can call your node until you approve the pairing, and you choose which skills each peer may use.
 - **Skills are plain functions.** Drop a `.py` file in `~/.agentmesh/skills/` to offer a new task.
 - **Works with any agent.** A built-in MCP server lets Claude Code (or any MCP client) ask the mesh for help; `agent.ask` lets peers hand work to *your* local agent if you turn it on.
@@ -33,7 +40,8 @@ On another machine (or another terminal with `AGENTMESH_HOME=/tmp/bob agentmesh 
 
 ```bash
 agentmesh discover                         # nodes on your LAN
-agentmesh connect http://192.168.1.20:7777 --note "hi, it's Bob"
+agentmesh connect https://192.168.1.20:7777 --note "hi, it's Bob" \
+    --fingerprint "3F2A 9C1B ..."          # Alice's key, from: agentmesh fingerprint
 ```
 
 Back on Alice's machine:
@@ -68,11 +76,22 @@ LLM and agent skills run on the *serving* node, with the serving node's credenti
 compute. That is the point: a peer can borrow your agent; you pay for it. Restrict who
 can use them with `agentmesh allow <peer> echo,text.stats`.
 
+## Documentation
+
+| Guide | For |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | how nodes, pairing, tasks, routing and discovery work, with diagrams |
+| [Writing skills](docs/SKILLS.md) | offering your own tasks to the mesh |
+| [Protocol](docs/PROTOCOL.md) | the wire format, for writing a node in another language |
+| [Security](SECURITY.md) | threat model, protections, safe configuration, reporting issues |
+| [Development](docs/DEVELOPMENT.md) | local setup, quality checks, the CI pipeline, releasing |
+
 ## Adding a skill
 
 ```python
 # ~/.agentmesh/skills/upper.py
 from agentmesh.skills import skill
+
 
 @skill("text.upper", "Upper-case a string.", {"text": "string"})
 def upper(inp):
@@ -97,37 +116,30 @@ Your agent gets two tools: `mesh_peers` (who's connected and what they offer) an
 | `init` | create/update identity and settings (`--name --port --public-url --auto-accept --agent-command`) |
 | `serve` | run the node |
 | `card` | print your agent card |
+| `fingerprint` | print your key fingerprint, to share with people who will pair with you |
 | `discover` | list nodes announcing on the LAN |
-| `connect <url>` | request pairing |
+| `connect <url> [--fingerprint F]` | request pairing; with `--fingerprint`, refuse unless the key matches |
 | `requests` / `approve` / `reject` | handle incoming requests |
 | `peers` / `remove` / `allow` | manage peers and per-peer skill permissions |
 | `skills` | local skills, and what connected peers offer |
 | `ask <skill>` | send a task |
 | `mcp` | run the MCP server on stdio |
 
-State lives in `~/.agentmesh` (override with `AGENTMESH_HOME`): `node.json`, `peers.json`
-(mode 600, holds tokens), `audit.log` (every pairing and task request), `skills/`.
+State lives in `~/.agentmesh` (override with `AGENTMESH_HOME`): `node.key` and `node.crt`
+(your identity; the key is mode 600), `node.json`, `peers.json` (mode 600, holds tokens and pinned keys), `audit.log` (every pairing and task request), `skills/`.
 
-## Security model
+## Security
 
-- Each pairing creates two random 256-bit bearer tokens, one per direction. A peer
-  never learns the token you use to call it, and either side can revoke with `reject`/`remove`.
-- Unpaired nodes can only read your agent card and submit a pairing request (capped at 50 pending).
-- Skills that spend money or act on your machine (`llm.*`, `agent.ask`) can be limited per peer.
-  `agent.ask` gives a peer the ability to drive your local agent: only enable it for people you trust,
-  and run that agent with restricted permissions.
-- **v0.1 speaks plain HTTP.** Fine on a trusted LAN or over a private overlay (Tailscale, WireGuard).
-  For the open internet put it behind a TLS reverse proxy and set `--public-url https://…`. Native TLS
-  and signed agent cards are on the roadmap.
-
-## Protocol
-
-See [docs/PROTOCOL.md](docs/PROTOCOL.md). It is small on purpose, so nodes in other
-languages are easy to write.
+Nothing can use your node until you approve it. Each pairing gets its own pair of
+tokens, you can revoke a peer at any time, and you choose which skills each peer may
+use. All traffic is TLS 1.3, and every peer's key is pinned: if a different key ever
+answers at a peer's address, AgentMesh refuses to send anything. Compare fingerprints
+with the other owner (`agentmesh fingerprint`) before pairing. Read [SECURITY.md](SECURITY.md)
+before enabling `agent.ask` or `auto_accept`.
 
 ## Roadmap
 
-- TLS by default, Ed25519 node keys and signed agent cards
+- Signed key rotation, so a node can replace its key without re-pairing
 - Streaming task updates (SSE) and task cancellation
 - Bridge to the Google/Linux Foundation A2A protocol (agent cards are already close in shape)
 - Optional rendezvous server for discovery beyond the LAN, with NAT traversal
@@ -136,8 +148,12 @@ languages are easy to write.
 ## Development
 
 ```bash
-pip install -e ".[dev]"
-pytest -q        # spins up real nodes in subprocesses
+pip install -e ".[dev]" && pre-commit install
+pre-commit run --all-files && pytest --cov
 ```
+
+Every pull request is checked for lint, formatting, strict typing, duplicated code,
+security issues, vulnerable dependencies and test coverage on Linux and macOS with
+Python 3.10 to 3.13. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 Contributions welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Licensed MIT.

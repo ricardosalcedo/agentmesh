@@ -1,22 +1,114 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentmesh"
-version = "0.1.0"
+version = "0.2.0"
 description = "Peer-to-peer agent-to-agent network: share your local agent, ask other agents for common tasks."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["cryptography>=42"]  # node keys and TLS certificates
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/ricardosalcedo/agentmesh"
+Documentation = "https://github.com/ricardosalcedo/agentmesh/tree/main/docs"
+Issues = "https://github.com/ricardosalcedo/agentmesh/issues"
 
 [project.optional-dependencies]
 llm = ["anthropic"]
-dev = ["pytest"]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "bandit[toml]>=1.7",
+    "pip-audit>=2.7",
+    "pylint>=3.2",
+    "pre-commit>=3.7",
+]
 
 [project.scripts]
 agentmesh = "agentmesh.cli:main"
 
 [tool.setuptools]
 packages = ["agentmesh"]
+
+# ---------------------------------------------------------------- lint/format
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # import order
+    "B",        # bugbear
+    "UP",       # pyupgrade
+    "SIM",      # simplify
+    "C4",       # comprehensions
+    "S",        # flake8-bandit (security)
+    "RET",      # return hygiene
+    "PIE", "PL", "RUF",
+    "C90",      # complexity
+]
+ignore = [
+    "PLR2004",  # magic numbers: limits are named where it matters
+    "PLR0913",  # some HTTP helpers legitimately take many keyword args
+    "PLC0415",  # lazy imports keep optional deps optional
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S603", "S310", "PLR0915"]
+
+# ---------------------------------------------------------------- types
+[tool.mypy]
+python_version = "3.10"
+packages = ["agentmesh"]
+strict = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["anthropic", "anthropic.*"]
+ignore_missing_imports = true
+
+# ---------------------------------------------------------------- security
+[tool.bandit]
+exclude_dirs = ["tests", ".venv"]
+
+# ---------------------------------------------------------------- tests
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["agentmesh"]
+parallel = true
+concurrency = ["thread"]
+patch = ["subprocess"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 75
+exclude_also = ["if __name__ == .__main__.:"]
+
+# ---------------------------------------------------------------- DRY
+[tool.pylint.main]
+disable = "all"
+enable = ["duplicate-code"]
+
+[tool.pylint.similarities]
+min-similarity-lines = 6
+ignore-imports = true
+ignore-signatures = true

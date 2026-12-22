@@ -2,3 +2,11 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .venv/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+dist/
+build/
+.mypy_cache/
+.ruff_cache/
