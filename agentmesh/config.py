@@ -88,6 +88,8 @@ class Settings:
     discovery: bool = True  # announce/listen on the LAN via UDP multicast
     agent_command: list[str] = field(default_factory=list)  # e.g. ["claude", "-p"]; empty = agent.ask disabled
     default_allowed_skills: list[str] = field(default_factory=lambda: ["*"])
+    rate_limit: int = 120  # tasks per minute each peer may send (0 = no limit)
+    max_in_flight: int = 8  # tasks each peer may have queued or running at once (0 = no limit)
 
     @property
     def url(self) -> str:
