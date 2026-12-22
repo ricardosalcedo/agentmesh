@@ -8,6 +8,7 @@ import secrets
 import ssl
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException, HTTPSConnection
 from typing import Any
 from urllib.parse import urlsplit
@@ -27,6 +28,9 @@ from .skills import public_skills
 
 MAX_SERVER_WAIT = 25  # seconds a node will hold a task request open
 FAILURE_COOLDOWN = 30.0  # seconds a peer that just failed is tried after the others
+CONNECT_TIMEOUT = 5.0  # seconds for TCP connect + TLS handshake; a peer that is asleep fails fast
+CARD_TTL = 60.0  # seconds a peer's agent card is reused before it is fetched again
+CARD_TIMEOUT = 5.0
 
 # When it last failed, per peer id. Lives as long as the process (e.g. `agentmesh mcp`).
 _failed_at: dict[str, float] = {}
@@ -65,9 +69,12 @@ def _request(
     handshake, before any request bytes (and so any token) are sent.
     """
     parts = urlsplit(_checked(url))
-    conn = HTTPSConnection(parts.hostname or "", parts.port or 443, timeout=timeout, context=client_context())
+    conn = HTTPSConnection(
+        parts.hostname or "", parts.port or 443, timeout=min(timeout, CONNECT_TIMEOUT), context=client_context()
+    )
     try:
-        conn.connect()
+        conn.connect()  # TCP + TLS handshake, bounded by CONNECT_TIMEOUT
+        conn.sock.settimeout(timeout)  # the response may legitimately take longer (long-poll)
         der = conn.sock.getpeercert(binary_form=True) if isinstance(conn.sock, ssl.SSLSocket) else None
         if not der:
             raise MeshError(f"{url}: server presented no certificate")
@@ -123,7 +130,7 @@ def agent_card(settings: Settings) -> Json:
     }
 
 
-def fetch_card(url: str, pin: str | None = None) -> Json:
+def fetch_card(url: str, pin: str | None = None, timeout: float = 10) -> Json:
     """Fetch and verify a node's agent card.
 
     With `pin=None` this is trust-on-first-use: whatever key the node presents is
@@ -131,7 +138,7 @@ def fetch_card(url: str, pin: str | None = None) -> Json:
     the TLS key: its fingerprint field, and the id derived from it.
     """
     card, observed = _request(
-        "GET", url.rstrip("/") + "/.well-known/agent.json", None, pin=pin, token=None, agent_id=None, timeout=10
+        "GET", url.rstrip("/") + "/.well-known/agent.json", None, pin=pin, token=None, agent_id=None, timeout=timeout
     )
     if not isinstance(card, dict):
         raise MeshError(f"{url}: not an agent card")
@@ -236,6 +243,9 @@ def ask(
     else:
         refresh_cards(peers)
         candidates = peers_with_skill(peers, skill_id)
+        if not candidates:  # maybe a peer added the skill since we cached its card
+            refresh_cards(peers, max_age=0)
+            candidates = peers_with_skill(peers, skill_id)
         if not candidates:
             raise MeshError(f"no connected peer offers '{skill_id}'")
     errors = []
@@ -276,11 +286,29 @@ def _note(peer_id: str, *, ok: bool) -> None:
             _failed_at[peer_id] = time.time()
 
 
-def refresh_cards(peers: PeerStore) -> None:
-    """Re-read connected peers' agent cards so we know their current skills."""
-    for peer in peers.connected():
-        if not peer.get("fingerprint"):
-            continue  # paired before keys existed; peer_call explains how to fix it
-        with contextlib.suppress(MeshError):
-            card = fetch_card(peer["url"], pin=peer["fingerprint"])
-            peers.put(peer["id"], {"card": card, "last_seen": time.time()})
+def refresh_cards(peers: PeerStore, max_age: float = CARD_TTL) -> None:
+    """Re-read connected peers' agent cards, so we know their current skills.
+
+    Only cards older than `max_age` seconds are fetched, all at once, each bounded by
+    CARD_TIMEOUT. A peer that doesn't answer keeps its last card and is not asked
+    again until `max_age` passes; routing then fails over past it.
+    """
+    now = time.time()
+    stale = [
+        p
+        for p in peers.connected()
+        if p.get("fingerprint")  # paired before keys existed; peer_call explains how to fix it
+        and now - float(p.get("card_checked", 0)) >= max_age
+    ]
+    if not stale:
+        return
+    with ThreadPoolExecutor(max_workers=min(8, len(stale))) as pool:
+        list(pool.map(lambda p: _refresh_card(peers, p), stale))
+
+
+def _refresh_card(peers: PeerStore, peer: Json) -> None:
+    update: Json = {"card_checked": time.time()}
+    with contextlib.suppress(MeshError):
+        update["card"] = fetch_card(peer["url"], pin=peer["fingerprint"], timeout=CARD_TIMEOUT)
+        update["last_seen"] = update["card_checked"]
+    peers.put(peer["id"], update)
