@@ -99,7 +99,8 @@ pinned to commit SHAs, and only the publish job can request an identity token.
    - Workflow name: `release.yml`
    - Environment name: `pypi`
 
-   A pending publisher reserves the name until the first upload creates the project.
+   A pending publisher does **not** reserve the name: anyone can still register it until the
+   first upload creates the project, so publish the first release soon after.
 2. **GitHub.** *Settings → Environments → New environment* `pypi`. Add yourself as a
    *required reviewer*, so every release waits for a click, and under *Deployment branches and
    tags* allow only tags matching `v*`.
