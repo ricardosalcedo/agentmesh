@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import secrets
 import ssl
+import threading
 import time
 from http.client import HTTPException, HTTPSConnection
 from typing import Any
@@ -24,6 +26,12 @@ from .identity import (
 from .skills import public_skills
 
 MAX_SERVER_WAIT = 25  # seconds a node will hold a task request open
+FAILURE_COOLDOWN = 30.0  # seconds a peer that just failed is tried after the others
+
+# When it last failed, per peer id. Lives as long as the process (e.g. `agentmesh mcp`).
+_failed_at: dict[str, float] = {}
+_failed_lock = threading.Lock()
+_shuffle = secrets.SystemRandom().shuffle
 
 
 class MeshError(RuntimeError):
@@ -231,16 +239,41 @@ def ask(
         if not candidates:
             raise MeshError(f"no connected peer offers '{skill_id}'")
     errors = []
-    for peer in candidates:
+    for peer in route_order(candidates):
         try:
             result = send_task(settings, peer, skill_id, payload, wait)
         except MeshError as e:
+            _note(peer["id"], ok=False)
             errors.append(str(e))
             continue
+        _note(peer["id"], ok=result["status"] == "completed")
         if result["status"] == "completed" or peer_id:
             return result
         errors.append(f"{peer['id']}: {result.get('error')}")
     raise MeshError("all candidates failed: " + "; ".join(errors))
+
+
+def route_order(candidates: list[Json]) -> list[Json]:
+    """Spread load: a random order, with peers that failed in the last FAILURE_COOLDOWN seconds last.
+
+    Without this, every caller tries peers in the order they were paired, so the oldest
+    peer offering a skill gets nearly all of the work.
+    """
+    order = list(candidates)
+    _shuffle(order)
+    now = time.time()
+    with _failed_lock:
+        recent = {pid for pid, at in _failed_at.items() if now - at < FAILURE_COOLDOWN}
+    order.sort(key=lambda p: p["id"] in recent)  # stable sort keeps the shuffle within each group
+    return order
+
+
+def _note(peer_id: str, *, ok: bool) -> None:
+    with _failed_lock:
+        if ok:
+            _failed_at.pop(peer_id, None)
+        else:
+            _failed_at[peer_id] = time.time()
 
 
 def refresh_cards(peers: PeerStore) -> None:
