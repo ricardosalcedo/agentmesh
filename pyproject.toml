@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 # "agentmesh" on PyPI belongs to another project; the command and import name stay `agentmesh`.
 name = "agentmesh-node"
-version = "0.3.0"
+version = "0.4.0"
 description = "Peer-to-peer agent-to-agent network: share your local agent, ask other agents for common tasks."
 readme = "README.md"
 license = "MIT"

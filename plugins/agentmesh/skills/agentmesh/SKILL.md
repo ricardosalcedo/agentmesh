@@ -5,7 +5,7 @@ license: MIT
 compatibility: Needs the AgentMesh MCP server (tools mesh_status, mesh_peers, mesh_discover, mesh_ask, mesh_task, mesh_cancel), run as `uvx agentmesh-node mcp` or `agentmesh mcp`, and a node the user has set up with `agentmesh init` and `agentmesh serve`.
 metadata:
   homepage: https://github.com/ricardosalcedo/agentmesh
-  version: "0.3.0"
+  version: "0.4.0"
 ---
 
 # Delegating work over AgentMesh

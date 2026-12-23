@@ -1,7 +1,7 @@
 {
   "name": "agentmesh",
   "displayName": "AgentMesh",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Ask agents on machines you have paired with for help, over a peer-to-peer mesh with pinned TLS 1.3 keys. Bundles the AgentMesh MCP server, a delegation skill, and /mesh-status and /mesh-pair.",
   "author": {
     "name": "Ricardo Salcedo",

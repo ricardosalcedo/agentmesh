@@ -10,7 +10,7 @@
       "name": "agentmesh",
       "source": "./plugins/agentmesh",
       "description": "Delegate tasks to agents you have paired with: MCP server, delegation skill, /mesh-status and /mesh-pair.",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "license": "MIT",
       "homepage": "https://github.com/ricardosalcedo/agentmesh/blob/main/docs/INTEGRATIONS.md"
     }
