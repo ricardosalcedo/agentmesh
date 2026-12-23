@@ -20,6 +20,9 @@ _UNVERIFIED.check_hostname = False
 _UNVERIFIED.verify_mode = ssl.CERT_NONE
 
 
+STARTUP_TIMEOUT = 30.0  # seconds; GitHub's macOS runners have needed more than 10
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -44,28 +47,49 @@ class NodeProc:
     def __init__(self, tmp: Path, name: str, auto_accept: bool = False, port: int | None = None):
         self.home = tmp / name
         self.port = port or free_port()
-        self.url = f"https://127.0.0.1:{self.port}"
         self.env = {
             **os.environ,
             "AGENTMESH_HOME": str(self.home),
             "PYTHONPATH": str(ROOT),
             "AGENTMESH_DISABLE_LLM": "1",
         }
-        flags = ["--auto-accept"] if auto_accept else ["--manual-accept"]
-        self.cli("init", "--name", name, "--port", str(self.port), "--public-url", self.url, *flags)
+        self.flags = ["--auto-accept"] if auto_accept else ["--manual-accept"]
+        self._init()
         self.start()
 
-    def start(self) -> None:
-        cmd = [sys.executable, "-m", "agentmesh.cli", "serve", "--no-discovery"]
-        self.proc = subprocess.Popen(cmd, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        for _ in range(100):
-            try:
-                self.card = _get(self.url + "/.well-known/agent.json")
-                break
-            except OSError:
-                time.sleep(0.1)
-        self.id = self.card["id"]
-        self.fingerprint = self.card["fingerprint"]
+    def _init(self) -> None:
+        self.url = f"https://127.0.0.1:{self.port}"
+        self.cli("init", "--name", self.home.name, "--port", str(self.port), "--public-url", self.url, *self.flags)
+
+    def start(self, timeout: float = STARTUP_TIMEOUT) -> None:
+        """Start the node and wait for its card. Slow CI runners can take several seconds; a
+        node that exits instead (for example, its port was taken) fails with its own log."""
+        for attempt in range(3):
+            self.log = self.home / "serve.log"
+            cmd = [sys.executable, "-m", "agentmesh.cli", "serve", "--no-discovery"]
+            with self.log.open("ab") as log:  # a file, not a pipe: nothing has to drain it
+                self.proc = subprocess.Popen(cmd, env=self.env, stdout=subprocess.DEVNULL, stderr=log)
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline and self.proc.poll() is None:
+                try:
+                    self.card = _get(self.url + "/.well-known/agent.json")
+                except OSError:
+                    time.sleep(0.1)
+                    continue
+                self.id = self.card["id"]
+                self.fingerprint = self.card["fingerprint"]
+                return
+            output = self.log.read_text(errors="replace")[-2000:]
+            if self.proc.poll() is None:
+                self.proc.kill()
+                self.proc.wait(5)
+                raise AssertionError(f"node {self.home.name} did not answer within {timeout:.0f} s:\n{output}")
+            first_start = not hasattr(self, "id")  # a restarted node keeps its paired URL
+            if first_start and "in use" in output and attempt < 2:  # the port was taken: pick another
+                self.port = free_port()
+                self._init()
+                continue
+            raise AssertionError(f"node {self.home.name} exited with code {self.proc.returncode}:\n{output}")
 
     def cli(self, *args, check=True) -> str:
         r = subprocess.run(
