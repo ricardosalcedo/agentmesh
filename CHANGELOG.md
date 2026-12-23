@@ -1,0 +1,45 @@
+# Changelog
+
+AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier is
+`agentmesh/0.2` for every release below; nodes of these versions work together.
+
+## 0.4.0
+
+### Added
+
+- **Progress for long tasks.** Skills report with `skills.progress("...")`. Callers see the
+  latest line: `agentmesh ask` prints it, and MCP clients get progress notifications.
+  `agent.ask` reports when the agent starts and every 10 seconds.
+- **Cancellation.** `POST /a2a/tasks/<id>/cancel`, the `agentmesh cancel` command, the
+  `mesh_cancel` MCP tool, Ctrl-C in `agentmesh ask`, and cancelling a tool call in the harness
+  (Esc in Claude Code) all cancel the task on the peer. A queued task never runs; a cancelled
+  `agent.ask` stops its agent process. Skills check `skills.cancelled()`.
+- **Following a task.** `GET /a2a/tasks/<id>?wait=S&after=N` long-polls for progress; new
+  `agentmesh task` command and `mesh_task` MCP tool.
+- `docs/REMOTE.md`: pairing peers on other networks over Tailscale, WireGuard or ZeroTier.
+- The swarm simulation gains a cancel scenario.
+
+### Changed
+
+- `mesh_ask` returns a task that is still running after `wait_seconds` as `running` with its
+  `task_id`, instead of an error, and never re-sends it to another peer.
+- A `wait` now covers the whole exchange; the first request could add up to 2 s.
+
+### Compatibility
+
+All additions are optional on the wire. A 0.4 client follows a 0.3 peer by polling and
+reports that it can't cancel its tasks; a 0.3 client ignores the new fields.
+
+## 0.3.0
+
+First release on PyPI.
+
+- MCP server (`agentmesh mcp`) with `mesh_status`, `mesh_peers`, `mesh_discover`, `mesh_ask`.
+- Agent Skill, and a Claude Code plugin and marketplace.
+- MCP Registry entry `io.github.ricardosalcedo/agentmesh`.
+- Routing spreads tasks across peers and tries recently failed peers last.
+- Slow skills (`agent.ask`, `llm.*`) run on their own worker pool.
+- Per-peer rate limits (`rate_limit`, `max_in_flight` in `node.json`).
+- Cached peer cards; no reverse-DNS lookup at startup.
+- `peers.json` updates are safe across processes.
+- Swarm simulation in CI.

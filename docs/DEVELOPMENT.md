@@ -146,9 +146,9 @@ pinned to commit SHAs, and only the publish job can request an identity token.
    `pyproject.toml`, `agentmesh/__init__.py` (and `PROTOCOL_VERSION` if the wire format
    changed), `server.json` (twice), `plugins/agentmesh/.claude-plugin/plugin.json`,
    `plugins/agentmesh/.mcp.json`, `.claude-plugin/marketplace.json`, and the `version` in both
-   copies of `SKILL.md`.
+   copies of `SKILL.md`. Add the release to `CHANGELOG.md`.
 2. Merge to `main` with green CI.
-3. Tag and push: `git tag v0.3.0 && git push origin v0.3.0`. Approve the `pypi` deployment.
+3. Tag and push: `git tag -a vX.Y.Z -m "agentmesh-node X.Y.Z" && git push origin vX.Y.Z`, right after the merge: the plugin installs from `main` and pins the new version, so it can't start until PyPI has it. Approve the `pypi` deployment.
 4. **MCP Registry** (after PyPI has the release, whose description carries the
    `mcp-name: io.github.ricardosalcedo/agentmesh` line the registry checks):
 

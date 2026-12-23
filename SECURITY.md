@@ -78,7 +78,7 @@ sequenceDiagram
     Note over A: fingerprint matches: pin it,<br/>send pairing request
 ```
 
-### Known limitations (0.3)
+### Known limitations (0.4)
 
 - **Trust on first use.** If you pair without `--fingerprint`, an attacker who is already
   intercepting at that exact moment could pin their own key. Compare fingerprints with the owner,
@@ -92,6 +92,9 @@ sequenceDiagram
   VPN address such as a Tailscale IP to listen only there (see [docs/REMOTE.md](docs/REMOTE.md)).
 - **Discovery is unauthenticated.** Anyone on the LAN can announce any name; the fingerprint in an
   announcement is a hint. Keys are verified over TLS at connect time.
+- **Cancelling is cooperative.** A cancelled `agent.ask` stops its agent process, but a plugin
+  skill that never checks `cancelled()` keeps running until it returns (its result is then
+  discarded), still using the worker and any API calls it makes.
 - **Rate limits are per peer and in memory.** Each peer may send `rate_limit` tasks per minute (default 120, bursts of 20) and have `max_in_flight` tasks queued or running (default 8); both are set in `node.json`. Limits reset when the node restarts, and there is no global limit across peers: many peers together can still keep a node busy, bounded by the worker pools.
 - **TLS proxies must pass TLS through** (SNI passthrough / TCP mode). A proxy that terminates TLS
   presents its own key, which pinning will (correctly) reject.

@@ -208,11 +208,12 @@ leaves a half-written peer list.
 - **Owner's resources, owner's rules.** Skills run on the serving node with its
   credentials, so its owner decides who may use which skills.
 
-## Known limits (0.3)
+## Known limits (0.4)
 
 - First contact without `--fingerprint` is trust-on-first-use (see [SECURITY.md](../SECURITY.md)).
 - No key rotation yet: a new key means a new identity and re-pairing.
 - Tasks are kept in memory: restarting a node forgets unfinished tasks.
+- Cancelling is cooperative: a skill that never checks `cancelled()` runs to the end.
 - `peers.json` is rewritten on every change, which is fine for hundreds of
   peers but not for tens of thousands.
 - Discovery is LAN-only. Peers on other networks pair over a VPN such as Tailscale

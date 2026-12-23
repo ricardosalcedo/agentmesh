@@ -95,6 +95,7 @@ can use them with `agentmesh allow <peer> echo,text.stats`.
 | [Peers on other networks](docs/REMOTE.md) | pairing across networks with Tailscale, WireGuard or another VPN |
 | [Protocol](docs/PROTOCOL.md) | the wire format, for writing a node in another language |
 | [Security](SECURITY.md) | threat model, protections, safe configuration, reporting issues |
+| [Changelog](CHANGELOG.md) | what changed in each release |
 | [Development](docs/DEVELOPMENT.md) | local setup, quality checks, the CI pipeline, releasing |
 
 ## Adding a skill
