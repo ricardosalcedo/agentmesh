@@ -92,6 +92,7 @@ can use them with `agentmesh allow <peer> echo,text.stats`.
 |---|---|
 | [Architecture](docs/ARCHITECTURE.md) | how nodes, pairing, tasks, routing and discovery work, with diagrams |
 | [Writing skills](docs/SKILLS.md) | offering your own tasks to the mesh |
+| [Peers on other networks](docs/REMOTE.md) | pairing across networks with Tailscale, WireGuard or another VPN |
 | [Protocol](docs/PROTOCOL.md) | the wire format, for writing a node in another language |
 | [Security](SECURITY.md) | threat model, protections, safe configuration, reporting issues |
 | [Development](docs/DEVELOPMENT.md) | local setup, quality checks, the CI pipeline, releasing |
@@ -168,8 +169,11 @@ before enabling `agent.ask` or `auto_accept`.
 - Signed key rotation, so a node can replace its key without re-pairing
 - Streaming task updates (SSE) and task cancellation
 - Bridge to the Google/Linux Foundation A2A protocol (agent cards are already close in shape)
-- Optional rendezvous server for discovery beyond the LAN, with NAT traversal
-- Reputation/quotas per peer, cost reporting for LLM skills
+- Optional rendezvous server for discovery beyond the LAN, with NAT traversal (until then,
+  see [Peers on other networks](docs/REMOTE.md))
+- Keep unfinished tasks across node restarts
+- Cost reporting for LLM skills, and a global task limit across all peers (per-peer rate
+  limits shipped in 0.3)
 
 ## Development
 

@@ -78,7 +78,7 @@ sequenceDiagram
     Note over A: fingerprint matches: pin it,<br/>send pairing request
 ```
 
-### Known limitations (v0.2)
+### Known limitations (0.3)
 
 - **Trust on first use.** If you pair without `--fingerprint`, an attacker who is already
   intercepting at that exact moment could pin their own key. Compare fingerprints with the owner,
@@ -88,7 +88,8 @@ sequenceDiagram
 - **A stolen `node.key` is a stolen identity.** Protect the home directory; there is no
   passphrase on the key and no revocation list.
 - **Binds to all interfaces** (`0.0.0.0`) so LAN peers can reach it. Firewall the port, or set
-  `"host": "127.0.0.1"` in `node.json` if only local access or a tunnel is needed.
+  `"host": "127.0.0.1"` in `node.json` if only local access or a tunnel is needed, or to a
+  VPN address such as a Tailscale IP to listen only there (see [docs/REMOTE.md](docs/REMOTE.md)).
 - **Discovery is unauthenticated.** Anyone on the LAN can announce any name; the fingerprint in an
   announcement is a hint. Keys are verified over TLS at connect time.
 - **Rate limits are per peer and in memory.** Each peer may send `rate_limit` tasks per minute (default 120, bursts of 20) and have `max_in_flight` tasks queued or running (default 8); both are set in `node.json`. Limits reset when the node restarts, and there is no global limit across peers: many peers together can still keep a node busy, bounded by the worker pools.
