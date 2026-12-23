@@ -8,6 +8,7 @@ import secrets
 import ssl
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException, HTTPSConnection
 from typing import Any
@@ -207,18 +208,92 @@ def approve(settings: Settings, peers: PeerStore, peer_id: str) -> Json:
 # ---- tasks -----------------------------------------------------------------
 
 
-def send_task(settings: Settings, peer: Json, skill_id: str, payload: Json, wait: float = 60) -> Json:
-    """Send a task and wait (polling) up to `wait` seconds for the result."""
+POLL_SLICE = 2.0  # seconds each long-poll may wait; also bounds how fast a cancel takes effect
+DONE = frozenset({"completed", "failed", "cancelled"})
+OnUpdate = Callable[[Json], None]
+
+
+def send_task(
+    settings: Settings,
+    peer: Json,
+    skill_id: str,
+    payload: Json,
+    wait: float = 60,
+    *,
+    on_update: OnUpdate | None = None,
+    cancel: threading.Event | None = None,
+) -> Json:
+    """Send a task and follow it for up to `wait` seconds (see follow_task)."""
     if peer.get("status") != CONNECTED:
         raise MeshError(f"peer {peer['id']} is {peer.get('status')}, not connected")
-    body = {"skill": skill_id, "input": payload, "wait": min(wait, MAX_SERVER_WAIT)}
+    started = time.monotonic()  # `wait` covers the whole exchange, the first request included
+    body = {"skill": skill_id, "input": payload, "wait": min(wait, POLL_SLICE)}
     task: Json = peer_call(settings, peer, "POST", "/a2a/tasks", body)
-    deadline = time.time() + wait
-    while task["status"] in {"queued", "running"} and time.time() < deadline:
-        time.sleep(0.5)
-        task = peer_call(settings, peer, "GET", f"/a2a/tasks/{task['id']}")
+    remaining = wait - (time.monotonic() - started)
+    return follow_task(settings, peer, task, remaining, on_update=on_update, cancel=cancel)
+
+
+def follow_task(
+    settings: Settings,
+    peer: Json,
+    task: Json,
+    wait: float,
+    *,
+    on_update: OnUpdate | None = None,
+    cancel: threading.Event | None = None,
+) -> Json:
+    """Long-poll a task until it ends or `wait` seconds pass, calling `on_update` with each new
+    status or progress line. Setting `cancel` cancels the task on the peer (within POLL_SLICE)."""
+    deadline = time.monotonic() + wait
+    last: tuple[Any, Any] = (None, None)
+    while True:
+        task["peer"] = peer["id"]
+        if on_update and (task.get("status"), task.get("progress_seq")) != last:
+            last = (task.get("status"), task.get("progress_seq"))
+            on_update(task)
+        remaining = deadline - time.monotonic()
+        if task.get("status") in DONE or remaining <= 0:
+            return task
+        if cancel is not None and cancel.is_set():
+            task = cancel_task(settings, peer, task["id"])
+            continue
+        path = f"/a2a/tasks/{task['id']}"
+        if "progress_seq" in task:  # 0.4+: the peer holds the request until something changes
+            path += f"?wait={min(POLL_SLICE, remaining):.1f}&after={task['progress_seq']}"
+        else:  # an older peer answers at once: pace the polling
+            time.sleep(min(0.5, remaining))
+        task = peer_call(settings, peer, "GET", path)
+
+
+def cancel_task(settings: Settings, peer: Json, task_id: str) -> Json:
+    """Cancel a task on a peer. Returns the task (status "cancelled", or how it already ended)."""
+    try:
+        task: Json = peer_call(settings, peer, "POST", f"/a2a/tasks/{task_id}/cancel")
+    except MeshError as e:
+        if "404 not found" in str(e):
+            raise MeshError(f"{peer['id']} runs an AgentMesh version without cancellation (before 0.4)") from None
+        raise
     task["peer"] = peer["id"]
     return task
+
+
+def get_task(
+    settings: Settings,
+    peers: PeerStore,
+    peer_id: str,
+    task_id: str,
+    wait: float = 0,
+    *,
+    on_update: OnUpdate | None = None,
+    cancel: threading.Event | None = None,
+) -> Json:
+    """Check on a task sent earlier, following it for up to `wait` seconds."""
+    peer = peers.get(peer_id)
+    if not peer:
+        raise MeshError(f"unknown peer {peer_id}")
+    started = time.monotonic()
+    task: Json = peer_call(settings, peer, "GET", f"/a2a/tasks/{task_id}")
+    return follow_task(settings, peer, task, wait - (time.monotonic() - started), on_update=on_update, cancel=cancel)
 
 
 def peers_with_skill(peers: PeerStore, skill_id: str) -> list[Json]:
@@ -233,8 +308,13 @@ def ask(
     *,
     peer_id: str | None = None,
     wait: float = 60,
+    on_update: OnUpdate | None = None,
+    cancel: threading.Event | None = None,
 ) -> Json:
-    """Route a task to a specific peer, or to the first connected peer offering the skill."""
+    """Route a task to a specific peer, or to the first connected peer offering the skill.
+
+    A task still running when `wait` ends is returned as is (status "queued" or "running"),
+    so the caller can follow it later with get_task or stop it with cancel_task."""
     if peer_id:
         peer = peers.get(peer_id)
         if not peer:
@@ -251,14 +331,14 @@ def ask(
     errors = []
     for peer in route_order(candidates):
         try:
-            result = send_task(settings, peer, skill_id, payload, wait)
+            result = send_task(settings, peer, skill_id, payload, wait, on_update=on_update, cancel=cancel)
         except MeshError as e:
             _note(peer["id"], ok=False)
             errors.append(str(e))
             continue
-        _note(peer["id"], ok=result["status"] == "completed")
-        if result["status"] == "completed" or peer_id:
-            return result
+        _note(peer["id"], ok=result["status"] != "failed")
+        if result["status"] != "failed" or peer_id or (cancel is not None and cancel.is_set()):
+            return result  # completed, cancelled, or still running: not a reason to try another peer
         errors.append(f"{peer['id']}: {result.get('error')}")
     raise MeshError("all candidates failed: " + "; ".join(errors))
 

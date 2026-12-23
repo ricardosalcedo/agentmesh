@@ -2,7 +2,7 @@
 name: agentmesh
 description: Delegate a task to another agent on the user's AgentMesh peer-to-peer network (agents on machines the user has paired with) and read the result. Use when the user asks to get help from, send work to, or ask a peer or teammate's agent, or when a task needs a skill that a connected peer offers and this agent lacks. Do not use for secrets, credentials or private data, or for anything the user has not agreed to share with that peer.
 license: MIT
-compatibility: Needs the AgentMesh MCP server (tools mesh_status, mesh_peers, mesh_discover, mesh_ask), run as `uvx agentmesh-node mcp` or `agentmesh mcp`, and a node the user has set up with `agentmesh init` and `agentmesh serve`.
+compatibility: Needs the AgentMesh MCP server (tools mesh_status, mesh_peers, mesh_discover, mesh_ask, mesh_task, mesh_cancel), run as `uvx agentmesh-node mcp` or `agentmesh mcp`, and a node the user has set up with `agentmesh init` and `agentmesh serve`.
 metadata:
   homepage: https://github.com/ricardosalcedo/agentmesh
   version: "0.3.0"
@@ -65,19 +65,29 @@ user reviewing it.
 ## Reading results and failures
 
 `mesh_ask` returns `structuredContent` with `peer`, `skill`, `task_id`,
-`status`, `result` and `error`.
+`status`, `result`, `error` and `progress` (the peer's latest status line).
 
 | What you see | Meaning | What to do |
 |---|---|---|
 | `status: "completed"` | done; the output is in `result` | use it, crediting the peer |
 | `isError`, `status: "failed"` | the peer ran the skill and it failed; see `error` | fix the input if the error says how, otherwise report it |
-| `isError`, `status` `queued`/`running` | no result within `wait_seconds` | retry once with a longer `wait_seconds`, or tell the user |
+| `status` `queued`/`running` (not an error) | still working on the peer after `wait_seconds` | don't send it again: wait with `mesh_task` (`peer`, `task_id`, `wait_seconds`), or tell the user it's still running |
+| `isError`, `status: "cancelled"` | the task was cancelled | don't retry unless the user asks |
 | `no connected peer offers '<skill>'` | no paired peer has that skill | call `mesh_peers`; pick another skill or tell the user |
 | `not allowed` | that peer's owner has not granted this node that skill | tell the user; only the peer's owner can change it |
 | `unknown peer` / `not connected` | wrong id, or pairing is not finished | call `mesh_peers` for valid ids |
 | `the node's key changed` | possible interception: the peer presented a different key than the one pinned | **stop**. Tell the user to confirm with the peer's owner before doing anything else. Never try to work around it |
 | connection refused / timed out | the peer is offline | try another peer or later |
 | argument errors (`` `input` must be an object ``) | your call was malformed | fix the call and retry |
+
+## Long tasks
+
+Agent and model skills (`agent.ask`, `llm.*`) can take minutes. Ask with a
+`wait_seconds` that fits the job. If the result comes back `running`, check on it
+later with `mesh_task`; never send the same task again, which would run it twice.
+If the user changes their mind, or the result is no longer needed, stop it with
+`mesh_cancel` (`peer`, `task_id`) so the peer's machine doesn't keep working, and
+paying for model calls, for nothing.
 
 ## Pairing and permissions are the user's call
 

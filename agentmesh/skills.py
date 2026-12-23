@@ -9,17 +9,30 @@ into ~/.agentmesh/skills/*.py and they are loaded when the node starts.
     @skill("text.upper", "Upper-case a string", {"text": "string"})
     def upper(inp):
         return {"text": inp["text"].upper()}
+
+Long-running skills can report progress and stop early when the caller cancels:
+
+    from agentmesh.skills import cancelled, progress
+
+    @skill("files.index", "Index a folder", {"path": "string"}, slow=True)
+    def index(inp):
+        for n, f in enumerate(files, 1):
+            if cancelled():
+                return {"indexed": n - 1, "stopped": True}
+            progress(f"indexed {n} of {len(files)}")
 """
 
 from __future__ import annotations
 
 import collections
+import contextvars
 import datetime as _dt
 import importlib.util
 import os
 import re
 import shutil
 import subprocess  # nosec B404
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +61,47 @@ class Skill:
 
 
 REGISTRY: dict[str, Skill] = {}
+
+
+# --- progress and cancellation, for skills that run a while -------------------
+
+
+class TaskControl:
+    """What a running skill can see of its task. The node sets one per task."""
+
+    def progress(self, message: str) -> None:
+        """Report a short status line to the caller."""
+
+    def cancelled(self) -> bool:
+        return False
+
+
+_OUTSIDE_A_NODE = TaskControl()
+_CONTROL: contextvars.ContextVar[TaskControl | None] = contextvars.ContextVar("agentmesh_task", default=None)
+
+
+def _control() -> TaskControl:
+    return _CONTROL.get() or _OUTSIDE_A_NODE
+
+
+def progress(message: str) -> None:
+    """Report a short status line ("indexed 40 of 120") to the peer that asked. Safe to call
+    often: only the latest line is kept. Does nothing when the skill runs outside a node."""
+    _control().progress(str(message))
+
+
+def cancelled() -> bool:
+    """True once the caller has cancelled this task. Long skills should check it and return early."""
+    return _control().cancelled()
+
+
+def run_with(control: TaskControl, handler: Handler, payload: Json) -> Any:
+    """Run a skill handler with `control` as its task (used by the node)."""
+    token = _CONTROL.set(control)
+    try:
+        return handler(payload)
+    finally:
+        _CONTROL.reset(token)
 
 
 def skill(
@@ -162,6 +216,7 @@ def llm_skill(
 
     def handler(inp: Json) -> Json:
         params = {**(defaults or {}), **{k: str(v) for k, v in inp.items()}}
+        progress("calling the model")
         return {output: _claude(str(inp[input_field]), system.format_map(collections.defaultdict(str, params)))}
 
     skill(skill_id, description, schema, available=_llm_available, slow=True)(handler)
@@ -212,14 +267,55 @@ def _agent_available() -> bool:
 def _agent_ask(inp: Json) -> Json:
     # The command comes from the owner's own config, never from the peer; the peer's
     # prompt is passed on stdin, not as arguments, so it cannot inject flags.
-    proc = subprocess.run(  # noqa: S603  # nosec B603
+    limit = int(os.environ.get("AGENTMESH_AGENT_TIMEOUT", "600"))
+    proc = subprocess.Popen(  # noqa: S603  # nosec B603
         AGENT_COMMAND,
-        input=str(inp["prompt"]),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        check=False,
-        timeout=int(os.environ.get("AGENTMESH_AGENT_TIMEOUT", "600")),
     )
+    started = time.monotonic()
+    progress("agent started")
+    try:
+        out, err = _agent_communicate(proc, str(inp["prompt"]), started, limit)
+    finally:
+        if proc.poll() is None:
+            _stop(proc)
     if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.strip()[-2000:] or f"agent exited with {proc.returncode}")
-    return {"answer": proc.stdout.strip()}
+        raise RuntimeError(err.strip()[-2000:] or f"agent exited with {proc.returncode}")
+    return {"answer": out.strip()}
+
+
+AGENT_POLL = 0.5  # seconds between cancellation checks while the agent runs
+AGENT_PROGRESS_EVERY = 10.0
+
+
+def _agent_communicate(proc: subprocess.Popen[str], prompt: str, started: float, limit: int) -> tuple[str, str]:
+    """Feed the prompt, wait for the agent, report progress, stop it on cancel or timeout."""
+    stdin: str | None = prompt
+    reported = started
+    while True:
+        try:
+            return proc.communicate(stdin, timeout=AGENT_POLL)
+        except subprocess.TimeoutExpired:
+            stdin = None  # already sent; later calls only wait
+        now = time.monotonic()
+        if cancelled():
+            _stop(proc)
+            raise RuntimeError("cancelled by the caller; the agent was stopped")
+        if now - started > limit:
+            _stop(proc)
+            raise RuntimeError(f"agent did not finish within {limit}s")
+        if now - reported >= AGENT_PROGRESS_EVERY:
+            progress(f"agent running ({now - started:.0f}s)")
+            reported = now
+
+
+def _stop(proc: subprocess.Popen[str]) -> None:
+    proc.terminate()
+    try:
+        proc.communicate(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()

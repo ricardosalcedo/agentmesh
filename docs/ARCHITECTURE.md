@@ -133,16 +133,26 @@ sequenceDiagram
         S-->>P: result
         N-->>C: {status: completed, result}
     else still running
-        N-->>C: {status: running, id}
-        loop every 0.5 s until done or caller's deadline
-            C->>N: GET /a2a/tasks/{id}
-            N-->>C: {status, result?}
+        N-->>C: {status: running, id, progress_seq}
+        loop until done, cancelled or the caller's deadline
+            C->>N: GET /a2a/tasks/{id}?wait=2&after={progress_seq}
+            Note over N: held until the skill reports progress or ends
+            S-->>N: progress("step 3 of 10")
+            N-->>C: {status, progress, progress_seq, result?}
         end
+    end
+    opt caller cancels (Ctrl-C, mesh_cancel, Esc in the harness)
+        C->>N: POST /a2a/tasks/{id}/cancel
+        N-->>C: {status: cancelled}
+        Note over S: skills.cancelled() turns true;<br/>agent.ask stops the agent process
     end
 ```
 
-Skills run on a bounded thread pool (4 workers by default), so a burst of
-requests queues instead of exhausting the machine. A failing skill becomes a
+Skills run on bounded thread pools (4 workers, plus 2 for slow skills such as models and
+agents), so a burst of requests queues instead of exhausting the machine. Following a task
+is a long-poll rather than a stream: each request returns as soon as the skill reports
+progress or ends, works through the same pinned, authenticated JSON calls as everything
+else, and lets a cancel take effect within about 2 seconds. A failing skill becomes a
 `failed` task with an error message, and never a server error.
 
 ## Routing

@@ -182,10 +182,73 @@ def cmd_ask(a: argparse.Namespace) -> None:
     if a.text is not None:
         payload.setdefault("text", a.text)
         payload.setdefault("prompt", a.text)
+    settings, peers = load_settings(), PeerStore()
+    latest: dict[str, Any] = {}
     t0 = time.time()
-    res = client.ask(load_settings(), PeerStore(), a.skill, payload, peer_id=a.peer, wait=a.wait)
+    try:
+        res = client.ask(settings, peers, a.skill, payload, peer_id=a.peer, wait=a.wait, on_update=_watch(latest))
+    except KeyboardInterrupt:
+        _cancel_on_interrupt(settings, peers, latest)
+        sys.exit(130)
+    _finish_task(res, t0)
+
+
+def cmd_task(a: argparse.Namespace) -> None:
+    settings, peers = load_settings(), PeerStore()
+    latest: dict[str, Any] = {}
+    t0 = time.time()
+    try:
+        res = client.get_task(settings, peers, a.peer, a.task_id, a.wait, on_update=_watch(latest))
+    except KeyboardInterrupt:  # only stop watching: the task keeps running on the peer
+        print(f"\nstopped watching; cancel it with: agentmesh cancel {a.peer} {a.task_id}", file=sys.stderr)
+        sys.exit(130)
+    _finish_task(res, t0)
+
+
+def cmd_cancel(a: argparse.Namespace) -> None:
+    peer = PeerStore().get(a.peer)
+    if not peer:
+        sys.exit(f"unknown peer {a.peer}")
+    _print(client.cancel_task(load_settings(), peer, a.task_id))
+
+
+def _watch(latest: dict[str, Any]) -> Callable[[dict[str, Any]], None]:
+    """Remember the task, and show each status change or progress line on stderr when it is a
+    terminal (scripts that capture stderr get only the result and errors)."""
+    show = sys.stderr.isatty()
+
+    def on_update(task: dict[str, Any]) -> None:
+        latest.update(task)
+        if not show:
+            return
+        line = f"[{task.get('peer')}] {task.get('status')}"
+        if task.get("progress"):
+            line += f": {task['progress']}"
+        print(line, file=sys.stderr, flush=True)
+
+    return on_update
+
+
+def _cancel_on_interrupt(settings: Any, peers: PeerStore, latest: dict[str, Any]) -> None:
+    peer = peers.get(latest.get("peer") or "")
+    if not peer or not latest.get("id"):
+        print("\ninterrupted before the task was sent", file=sys.stderr)
+        return
+    try:
+        task = client.cancel_task(settings, peer, latest["id"])
+        print(f"\ncancelled the task on {peer['id']} ({task.get('status')})", file=sys.stderr)
+    except client.MeshError as e:
+        print(f"\ncould not cancel the task on {peer['id']}: {e}", file=sys.stderr)
+
+
+def _finish_task(res: dict[str, Any], t0: float) -> None:
     res["seconds"] = round(time.time() - t0, 2)
     _print(res)
+    if res["status"] in {"queued", "running"}:
+        print(
+            f"still {res['status']}; follow it with: agentmesh task {res.get('peer')} {res.get('id')} --wait 60",
+            file=sys.stderr,
+        )
     if res["status"] != "completed":
         sys.exit(1)
 
@@ -254,7 +317,16 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="?", help="shorthand: sets input.text and input.prompt")
     p.add_argument("--input", help="JSON object passed to the skill")
     p.add_argument("--peer", help="send to this peer id instead of auto-routing")
-    p.add_argument("--wait", type=float, default=120)
+    p.add_argument("--wait", type=float, default=120, help="seconds to wait; Ctrl-C cancels the task")
+
+    p = add("task", cmd_task, "check on a task sent earlier, optionally waiting for it")
+    p.add_argument("peer")
+    p.add_argument("task_id")
+    p.add_argument("--wait", type=float, default=0, help="seconds to wait for it to finish")
+
+    p = add("cancel", cmd_cancel, "cancel a task sent to a peer")
+    p.add_argument("peer")
+    p.add_argument("task_id")
 
     add("mcp", cmd_mcp, "run as an MCP server (stdio) so your agent can use the mesh")
     return ap

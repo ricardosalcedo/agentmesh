@@ -5,7 +5,9 @@ Routes
   POST /a2a/connect              ask to pair (unauthenticated; lands as "pending")
   POST /a2a/accept               the other side approved us (auth: our token)
   POST /a2a/tasks                run a skill           (auth: peer token)
-  GET  /a2a/tasks/<id>           poll a task           (auth: peer token)
+  GET  /a2a/tasks/<id>           poll a task; ?wait=S&after=N holds the request until the
+                                 task's progress passes N or it ends (auth: peer token)
+  POST /a2a/tasks/<id>/cancel    cancel a task         (auth: peer token)
 """
 
 from __future__ import annotations
@@ -22,9 +24,10 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from . import PROTOCOL_VERSION, __version__, discovery, identity, skills
-from .client import MAX_SERVER_WAIT, MeshError, agent_card, approve
+from .client import DONE, MAX_SERVER_WAIT, MeshError, agent_card, approve
 from .config import (
     BLOCKED,
     CONNECTED,
@@ -43,7 +46,8 @@ MAX_PENDING = 50
 MAX_TASKS_KEPT = 500
 MIN_TOKEN_LEN = 32
 SOCKET_TIMEOUT = 30  # seconds; also bounds slow TLS handshakes (slowloris)
-TASK_FIELDS = ("id", "skill", "status", "result", "error")
+TASK_FIELDS = ("id", "skill", "status", "result", "error", "progress", "progress_seq")
+MAX_PROGRESS = 200  # characters of a progress line sent to the caller
 
 
 class HTTPError(Exception):
@@ -114,6 +118,7 @@ class Node:
         self.peers = peers or PeerStore()
         self.tasks: dict[str, Json] = {}
         self.tasks_lock = threading.Lock()
+        self.task_changed = threading.Condition(self.tasks_lock)  # progress or status moved
         # Two pools, so quick skills never queue behind a model or agent call that takes seconds.
         # The slow pool's size also caps how many agent/LLM runs peers can start at once.
         self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="skill")
@@ -252,37 +257,109 @@ class Node:
 
         self.limiter.acquire(peer["id"])
         task: Json = {"id": uuid.uuid4().hex, "skill": sk.id, "status": "queued", "peer": peer["id"]}
-        task["created"] = time.time()
+        task.update(created=time.time(), progress_seq=0, cancel=threading.Event())
         self._store_task(task)
         self.audit("task", peer=peer["id"], skill=sk.id, task=task["id"])
-        done = threading.Event()
+        control = _TaskControl(self, task)
 
         def run() -> None:
-            task["status"] = "running"
             try:
-                task["result"] = sk.handler(payload)
-                task["status"] = "completed"
-            except Exception as e:  # a skill's failure is reported to the caller, not raised
-                task["error"] = f"{type(e).__name__}: {e}"
-                task["status"] = "failed"
-            task["finished"] = time.time()
-            self.limiter.release(peer["id"])
-            done.set()
+                if self._start(task):
+                    try:
+                        outcome: Json = {"result": skills.run_with(control, sk.handler, payload), "status": "completed"}
+                    except Exception as e:  # a skill's failure is reported to the caller, not raised
+                        outcome = {"error": f"{type(e).__name__}: {e}", "status": "failed"}
+                    self._finish(task, outcome)
+            finally:
+                self.limiter.release(peer["id"])
 
-        (self.slow_pool if sk.slow else self.pool).submit(run)
-        try:
-            wait = float(body.get("wait") or 0)
-        except (TypeError, ValueError):
-            wait = 0.0
-        done.wait(timeout=max(0.0, min(wait, MAX_SERVER_WAIT)))
+        task["future"] = (self.slow_pool if sk.slow else self.pool).submit(run)
+        return self._wait(task, _seconds(body.get("wait")), after=None)
+
+    def on_task_get(self, headers: Mapping[str, str], task_id: str, query: Mapping[str, str]) -> Json:
+        task = self._own_task(headers, task_id)
+        after = _int(query.get("after"))
+        return self._wait(task, _seconds(query.get("wait")), after=after)
+
+    def on_task_cancel(self, headers: Mapping[str, str], task_id: str) -> Json:
+        """Stop a task. Queued: it never runs. Running: the skill is told (skills.cancelled())
+        and its result is discarded; agent.ask stops the agent process."""
+        task = self._own_task(headers, task_id)
+        if task["status"] in DONE:
+            return _public(task)
+        with self.task_changed:  # atomic with _start(): the task is either running or never will be
+            task["cancel"].set()
+            task.update(status="cancelled", error="cancelled by the caller", finished=time.time())
+            self.task_changed.notify_all()
+        if task["future"].cancel():  # never started: run() won't run, so free its slot here
+            self.limiter.release(task["peer"])
+        self.audit("cancel", peer=task["peer"], task=task_id)
         return _public(task)
 
-    def on_task_get(self, headers: Mapping[str, str], task_id: str) -> Json:
+    def _own_task(self, headers: Mapping[str, str], task_id: str) -> Json:
         peer = self.authenticate(headers)
         task = self.tasks.get(task_id)
         if not task or task["peer"] != peer["id"]:
             raise HTTPError(404, "no such task")
-        return _public(task)
+        return task
+
+    def _start(self, task: Json) -> bool:
+        """Mark the task running, unless it was cancelled first (atomic with on_task_cancel)."""
+        with self.task_changed:
+            if task["cancel"].is_set():
+                return False
+            task["status"] = "running"
+            self.task_changed.notify_all()
+            return True
+
+    def _finish(self, task: Json, outcome: Json) -> None:
+        """Record the result, unless the task was cancelled meanwhile (it stays "cancelled")."""
+        with self.task_changed:
+            if not task["cancel"].is_set():
+                task.update(outcome, finished=time.time())
+                self.task_changed.notify_all()
+
+    def _update(self, task: Json, **fields: Any) -> None:
+        with self.task_changed:
+            task.update(fields)
+            self.task_changed.notify_all()
+
+    def _wait(self, task: Json, seconds: float, *, after: int | None) -> Json:
+        """Hold the request until the task ends, or (with `after`) reports newer progress."""
+
+        def moved() -> bool:
+            return task["status"] in DONE or (after is not None and task["progress_seq"] > after)
+
+        with self.task_changed:
+            self.task_changed.wait_for(moved, timeout=seconds)
+            return _public(task)
+
+
+class _TaskControl(skills.TaskControl):
+    def __init__(self, node: Node, task: Json):
+        self.node, self.task = node, task
+
+    def progress(self, message: str) -> None:
+        if self.task["status"] not in DONE:
+            seq = self.task["progress_seq"] + 1
+            self.node._update(self.task, progress=message[:MAX_PROGRESS], progress_seq=seq)
+
+    def cancelled(self) -> bool:
+        return bool(self.task["cancel"].is_set())
+
+
+def _seconds(value: Any) -> float:
+    try:
+        return max(0.0, min(float(value or 0), MAX_SERVER_WAIT))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _int(value: Any) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _public(task: Json) -> Json:
@@ -331,10 +408,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         n = self.node
-        if self.path == "/.well-known/agent.json":
+        url = urlsplit(self.path)
+        parts = url.path.split("/")  # "", "a2a", "tasks", "<id>"
+        if url.path == "/.well-known/agent.json":
             self._dispatch(lambda: agent_card(n.settings))
-        elif self.path.startswith("/a2a/tasks/"):
-            self._dispatch(lambda: n.on_task_get(self._headers(), self.path.rsplit("/", 1)[-1]))
+        elif len(parts) == 4 and parts[1:3] == ["a2a", "tasks"]:
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            self._dispatch(lambda: n.on_task_get(self._headers(), parts[3], query))
         else:
             self._send(404, {"error": "not found"})
 
@@ -345,8 +425,11 @@ class _Handler(BaseHTTPRequestHandler):
             "/a2a/accept": lambda: n.on_accept(self._headers(), self._body()),
             "/a2a/tasks": lambda: n.on_task(self._headers(), self._body()),
         }
+        parts = self.path.split("/")  # "", "a2a", "tasks", "<id>", "cancel"
         route = routes.get(self.path)
         if route:
             self._dispatch(route)
+        elif len(parts) == 5 and parts[1:3] == ["a2a", "tasks"] and parts[4] == "cancel":
+            self._dispatch(lambda: n.on_task_cancel(self._headers(), parts[3]))
         else:
             self._send(404, {"error": "not found"})

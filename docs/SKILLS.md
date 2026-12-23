@@ -52,6 +52,37 @@ flowchart LR
 - Skills run on worker threads; keep them thread-safe.
 - A caller waits up to its own timeout (default 120 s from the CLI).
 
+## Progress and cancellation
+
+A skill that runs for a while can report what it's doing and stop early when the caller
+cancels. Both are plain function calls; outside a node they do nothing.
+
+```python
+from pathlib import Path
+
+from agentmesh.skills import cancelled, progress, skill
+
+
+@skill("files.index", "Index a folder", {"path": "string"}, slow=True)
+def index(inp):
+    files = sorted(Path(inp["path"]).rglob("*.md"))
+    for n, f in enumerate(files, 1):
+        if cancelled():
+            return {"indexed": n - 1, "stopped": True}  # discarded: the caller already gave up
+        progress(f"indexed {n} of {len(files)}")
+        ...
+    return {"indexed": len(files)}
+```
+
+- `progress(message)` sends a short status line (up to 200 characters) to the caller: the
+  CLI prints it, and MCP clients see it as a progress notification. Only the latest line is
+  kept, so calling it often is fine.
+- `cancelled()` turns true once the caller cancels. Check it in loops and between steps. A
+  skill that never checks still finishes, but its result is thrown away.
+
+Built-in `agent.ask` reports when the agent starts and every 10 seconds while it runs, and
+stops the agent process when the task is cancelled.
+
 ## Guidelines
 
 - **Treat input as untrusted.** It comes from another machine. Validate types,

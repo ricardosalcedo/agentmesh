@@ -4,7 +4,7 @@ AgentMesh plugs into an agent harness in three layers. Use as many as your harne
 
 | Layer | What it gives the agent | Works in |
 |---|---|---|
-| [MCP server](#1-mcp-server) | tools: `mesh_status`, `mesh_peers`, `mesh_discover`, `mesh_ask` | any MCP client: Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, ... |
+| [MCP server](#1-mcp-server) | tools: `mesh_status`, `mesh_peers`, `mesh_discover`, `mesh_ask`, `mesh_task`, `mesh_cancel` | any MCP client: Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, ... |
 | [Agent Skill](#2-agent-skill) | judgment: when to delegate and when not to, how to read results | any harness that reads Agent Skills (`SKILL.md`) |
 | [Claude Code plugin](#3-claude-code-plugin) | all of the above plus `/mesh-status` and `/mesh-pair`, in one install | Claude Code |
 
@@ -43,11 +43,19 @@ pair, approve, reject or change permissions.
 | `mesh_status` | yes | this node's id, name, URL, key fingerprint, whether it is running, peer counts, hints (for example pending pairing requests) |
 | `mesh_peers` | yes | connected peers and the skills each offers (id, description, input fields) |
 | `mesh_discover` | yes | nodes recently heard on the LAN, marked `verified: false` |
-| `mesh_ask` | no: sends data to a peer | runs a skill on a peer and returns `{peer, skill, task_id, status, result, error}` |
+| `mesh_ask` | no: sends data to a peer | runs a skill on a peer and returns `{peer, skill, task_id, status, result, error, progress}`. A task not finished within `wait_seconds` comes back as `running` (not an error) |
+| `mesh_task` | yes | checks on a task `mesh_ask` left running, optionally waiting for it |
+| `mesh_cancel` | no: stops work on a peer | cancels a task this node sent |
 
 Every result has `structuredContent` matching the tool's `outputSchema`, and the same JSON as
 text. Failures (no peer offers the skill, permission denied, timeout, the peer's key changed)
 come back as tool results with `isError: true` and a message the model can act on.
+
+While a task runs, `mesh_ask` and `mesh_task` send MCP progress notifications with the
+peer's latest status line, when the client asks for them (a `progressToken`). Cancelling the
+tool call in the harness (for example, pressing Esc in Claude Code sends
+`notifications/cancelled`) cancels the task on the peer too, so a long `agent.ask` run stops
+there instead of finishing for nobody.
 
 ### Claude Code
 

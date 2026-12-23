@@ -81,15 +81,38 @@ The server holds the request up to `wait` seconds (max 25), then returns the tas
 {"id": "9c0e…", "skill": "text.stats", "status": "completed", "result": {"words": 7}}
 ```
 
-`status` is one of `queued`, `running`, `completed`, `failed` (with `error`).
-Poll unfinished tasks with `GET /a2a/tasks/<id>`; a peer can only see its own tasks.
+`status` is one of `queued`, `running`, `completed`, `failed` (with `error`) or `cancelled`
+(with `error`). A peer can only see and cancel its own tasks.
+
+`GET /a2a/tasks/<id>` returns the task. Long tasks also carry `progress`, the skill's latest
+status line (at most 200 characters), and `progress_seq`, which goes up by one with each new
+line. Two optional query parameters turn the request into a long-poll:
+
+- `wait=S`: hold the request up to `S` seconds (max 25) until something changes;
+- `after=N`: return as soon as `progress_seq` passes `N`, or the task ends.
+
+Without `after`, the server waits only for the task to end. Callers follow a task by
+repeating `GET /a2a/tasks/<id>?wait=2&after=<last progress_seq>`.
+
+`POST /a2a/tasks/<id>/cancel` (empty body) cancels a task and returns it with status
+`cancelled`. A queued task never runs. A running skill is told to stop (built-in
+`agent.ask` stops the agent process); if it returns anyway, its result is discarded. A task
+that already ended is returned unchanged.
+
+### Compatibility
+
+`progress`, `progress_seq`, the long-poll parameters and the cancel endpoint were added in
+AgentMesh 0.4, without changing the protocol identifier: an older node ignores the query
+parameters and answers at once, and has no cancel endpoint (404 `not found`). A caller
+detects an older peer by the missing `progress_seq` field, polls it at a modest pace, and
+reports that it can't cancel.
 
 | Code | Meaning |
 |---|---|
 | 400 | malformed body or input |
 | 401 | unknown peer id or wrong token |
 | 403 | peer not connected/blocked, or not allowed to use this skill |
-| 404 | skill not offered, or task not found / not yours |
+| 404 | skill not offered, or task not found / not yours, or (on an older node) no cancel endpoint |
 | 413 | body larger than 1 MB |
 
 ## LAN discovery

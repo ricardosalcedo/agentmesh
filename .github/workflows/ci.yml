@@ -84,7 +84,7 @@ jobs:
   swarm:
     name: Swarm simulation (16 nodes)
     # Real nodes on localhost, simulated agents over MCP, a stub agent CLI: no API calls, no cost.
-    # Fails if any invariant breaks: wrong result, permission bypass, interception, flood, hang.
+    # Fails if any invariant breaks: wrong result, permission bypass, interception, flood, cancel, hang.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
