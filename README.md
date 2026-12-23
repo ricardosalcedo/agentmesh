@@ -127,8 +127,10 @@ Any MCP client, as a server (here Claude Code; snippets for other harnesses are 
 claude mcp add agentmesh -- uvx agentmesh-node mcp
 ```
 
-Your agent gets four tools: `mesh_status` (this node), `mesh_peers` (who's connected and what
-they offer), `mesh_discover` (unverified LAN announcements) and `mesh_ask` (send a task).
+Your agent gets six tools: `mesh_status` (this node), `mesh_peers` (who's connected and what
+they offer), `mesh_discover` (unverified LAN announcements), `mesh_ask` (send a task), and
+`mesh_task` / `mesh_cancel` (follow or stop a long task). Long tasks report progress, and
+stopping the call in your harness cancels the task on the peer.
 Pairing, approval and permissions are not exposed to the agent: who to trust stays a human
 decision. The [Agent Skill](skills/agentmesh/SKILL.md) teaches an agent when to delegate and
 when not to (secrets, private data, anything the user didn't agree to share).
@@ -149,7 +151,8 @@ The other direction, letting peers use *your* agent CLI (`claude -p`, `codex exe
 | `requests` / `approve` / `reject` | handle incoming requests |
 | `peers` / `remove` / `allow` | manage peers and per-peer skill permissions |
 | `skills` | local skills, and what connected peers offer |
-| `ask <skill>` | send a task |
+| `ask <skill>` | send a task; shows progress, and Ctrl-C cancels it on the peer |
+| `task <peer> <id> [--wait S]` / `cancel <peer> <id>` | follow or cancel a task that `ask` left running |
 | `mcp` | run the MCP server on stdio |
 
 State lives in `~/.agentmesh` (override with `AGENTMESH_HOME`): `node.key` and `node.crt`
@@ -167,7 +170,6 @@ before enabling `agent.ask` or `auto_accept`.
 ## Roadmap
 
 - Signed key rotation, so a node can replace its key without re-pairing
-- Streaming task updates (SSE) and task cancellation
 - Bridge to the Google/Linux Foundation A2A protocol (agent cards are already close in shape)
 - Optional rendezvous server for discovery beyond the LAN, with NAT traversal (until then,
   see [Peers on other networks](docs/REMOTE.md))

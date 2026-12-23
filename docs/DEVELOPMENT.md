@@ -54,7 +54,7 @@ flowchart LR
     quality["quality<br/>ruff · format · mypy · DRY"]
     security["security<br/>bandit · pip-audit"]
     test["test matrix<br/>Ubuntu: Python 3.10 – 3.13<br/>macOS: Python 3.12<br/>coverage ≥ 75%"]
-    swarm["swarm<br/>16 nodes · simulated agents<br/>5 scenarios, $0"]
+    swarm["swarm<br/>16 nodes · simulated agents<br/>6 scenarios, $0"]
     codeql["CodeQL<br/>security-extended"]
     deps["dependency review<br/>(pull requests only)"]
     quality & security & test & swarm --> build["build<br/>wheel + sdist · twine check<br/>install smoke test"]
@@ -77,6 +77,9 @@ repository settings and require the `CI` jobs and `CodeQL`.
   each with its own `AGENTMESH_HOME` and port, and drives them through the CLI.
   LLM skills are disabled with `AGENTMESH_DISABLE_LLM=1`, so tests never call an API.
 
+- `tests/test_tasks.py`: progress, long-polling and cancellation on a node, including a
+  cancelled `agent.ask` stopping its process, an older peer without these features, and the
+  `task` / `cancel` CLI commands.
 - `tests/test_swarm.py`: a 6-node swarm (below) on every test run, about 7 seconds.
 
 Coverage includes the node subprocesses (`patch = ["subprocess"]` in
@@ -98,6 +101,7 @@ leaves the machine. Nodes (40), tasks (200 per agent) and time are capped.
 | permissions | owners restrict a peer to `echo`; `agent.ask` is denied, `echo` still works |
 | interception | an impostor with a new key answers at a node's address; every caller refuses ("key changed") and the impostor receives no task |
 | flood | one peer fires 60 tasks at a node at once; it is rate-limited while a polite neighbour keeps getting answers |
+| cancel | a peer starts two long `agent.ask` runs, gets `running` back and cancels them; both are reported cancelled, the agent processes on the other node are stopped, and the next task there isn't stuck behind them |
 
 ```bash
 python tools/swarm.py --nodes 16 --tasks 25 --seed 7

@@ -96,3 +96,30 @@ def pair(a: NodeProc, b: NodeProc) -> None:
             return
         time.sleep(0.1)
     raise AssertionError("pairing did not complete")
+
+
+SLOW_PLUGIN = """
+import time
+from pathlib import Path
+from agentmesh.skills import cancelled, progress, skill
+
+@skill("test.slow", "Counts steps for a while", {"seconds": "number"}, slow=True)
+def slow(inp):
+    end, n = time.time() + float(inp.get("seconds", 5)), 0
+    while time.time() < end:
+        if cancelled():
+            (Path(__file__).parent / "cancelled.flag").write_text(str(n))
+            return {"stopped_at": n}
+        n += 1
+        progress(f"step {n}")
+        time.sleep(0.2)
+    return {"steps": n}
+"""
+
+
+def wait_for(path, seconds=10):
+    for _ in range(int(seconds * 20)):
+        if path.exists():
+            return True
+        time.sleep(0.05)
+    return False

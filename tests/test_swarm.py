@@ -12,11 +12,12 @@ import swarm
 
 
 def test_small_swarm_keeps_every_invariant():
-    report = swarm.Swarm(swarm.Config(nodes=6, tasks=6, degree=3, seed=3, max_seconds=180)).run()
+    report = swarm.Swarm(swarm.Config(nodes=6, tasks=6, degree=3, seed=3, max_seconds=240)).run()
     assert not report["hit_time_cap"], report["events"]
     assert report["bugs"] == [], report["bugs"]
     phases = report["phases"]
-    assert set(phases) == {"steady", "churn", "permissions", "interception", "flood"}
+    assert set(phases) == {"steady", "churn", "permissions", "interception", "flood", "cancel"}
     assert phases["steady"]["outcomes"].get("ok", 0) >= 0.8 * phases["steady"]["tasks"]
     assert phases["interception"]["outcomes"] == {"ok": phases["interception"]["tasks"]}
     assert phases["flood"]["outcomes"] == {"ok": 2}  # rate-limited, and the polite neighbour got through
+    assert phases["cancel"]["outcomes"] == {"ok": 4}  # cancelled, agents stopped, slots free again

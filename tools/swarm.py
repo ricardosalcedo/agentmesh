@@ -17,6 +17,9 @@ Scenarios, in order, and what must hold (anything else is reported as a bug):
                 refuses ("key changed") and the impostor receives no task
   flood         one peer fires 60 tasks at a node at once: it is rate-limited, while a
                 polite neighbour of that node keeps getting answers
+  cancel        a peer starts long agent.ask runs, gets "running" back, and cancels them:
+                each is reported cancelled, the agent process on the other node is
+                stopped, and that node's agent slots are free for the next task
 
 Usage:
     python tools/swarm.py [--nodes 16] [--tasks 25] [--seed 7] [--out report.json]
@@ -65,7 +68,15 @@ WORDS = [
     "remote",
 ]
 MAX_NODES, MAX_TASKS = 40, 200
-BUG_OUTCOMES = {"WRONG_RESULT", "PERMISSION_BUG", "INTERCEPTION_BUG", "FAIRNESS_BUG", "RATE_LIMIT_BUG", "hung"}
+BUG_OUTCOMES = {
+    "WRONG_RESULT",
+    "PERMISSION_BUG",
+    "INTERCEPTION_BUG",
+    "FAIRNESS_BUG",
+    "RATE_LIMIT_BUG",
+    "CANCEL_BUG",
+    "hung",
+}
 
 
 def free_port() -> int:
@@ -92,6 +103,7 @@ class Node:
             "AGENTMESH_DISABLE_LLM": "1",  # never call a model API
             "AGENTMESH_AGENT_TIMEOUT": "20",
             "SIM_AGENT_FAIL_RATE": os.environ.get("SIM_AGENT_FAIL_RATE", "0.1"),
+            "SIM_AGENT_PID_DIR": str(self.home),
         }
         args = ["init", "--name", name, "--port", str(self.port), "--public-url", self.url, "--auto-accept"]
         if agent:
@@ -151,6 +163,16 @@ class Node:
         except FileNotFoundError:
             return None
         return str(status) if status else None
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 # ---------------------------------------------------------------- simulated agents (MCP clients)
@@ -275,6 +297,7 @@ class Swarm:
     stop: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
     t0: float = field(default_factory=time.time)
+    restricted: set[tuple[int, int]] = field(default_factory=set)  # (provider, caller) limited to echo
 
     def __post_init__(self) -> None:
         self.rng = random.Random(self.cfg.seed)  # noqa: S311 - simulation, not security
@@ -386,6 +409,7 @@ class Swarm:
             providers.add(a)
             provider, caller = self.nodes[a], self.agents[b]
             provider.cli("allow", caller.node.id, "echo")
+            self.restricted.add((a, b))
             ok, text, _ = caller.ask("agent.ask", {"prompt": "may I?"}, peer=provider.id, wait_seconds=10)
             self.record(
                 phase="permissions", skill="agent.ask", outcome="ok" if "not allowed" in text else "PERMISSION_BUG"
@@ -410,8 +434,15 @@ class Swarm:
         victim.start()
         self.log(f"interception: {len(callers)} callers refused the impostor; it received a task: {received}")
 
+    def fresh(self, i: int) -> Node:
+        """Restart node i, so every peer starts with a full rate-limit budget there (limits are
+        in memory). Without this, a peer's own traffic in earlier phases can use its budget up."""
+        self.nodes[i].stop()
+        self.nodes[i].start()
+        return self.nodes[i]
+
     def flood(self) -> None:
-        target = self.nodes[0]
+        target = self.fresh(0)
         flooder_i, polite_i = self.neighbours(0)[:2]
         flooders = [Agent(self.nodes[flooder_i]) for _ in range(6)]  # one MCP pipe each, in parallel
         self.agents.extend(flooders)
@@ -425,13 +456,60 @@ class Swarm:
         threads = [threading.Thread(target=burst, args=(f,)) for f in flooders]
         for t in threads:
             t.start()
-        polite = sum(self.agents[polite_i].ask("echo", {"hi": 1}, peer=target.id, wait_seconds=5)[0] for _ in range(10))
+        polite_errors = []
+        for _ in range(10):
+            ok, text, _ = self.agents[polite_i].ask("echo", {"hi": 1}, peer=target.id, wait_seconds=5)
+            if not ok:
+                polite_errors.append(text[:300])
+        polite = 10 - len(polite_errors)
         for t in threads:
             t.join()
         counts = Counter(results)
         self.record(phase="flood", skill="echo", outcome="ok" if counts["rate_limited"] else "RATE_LIMIT_BUG")
-        self.record(phase="flood", skill="echo", outcome="ok" if polite == 10 else "FAIRNESS_BUG")
+        self.record(phase="flood", skill="echo", outcome="ok" if polite == 10 else "FAIRNESS_BUG", detail=polite_errors)
         self.log(f"flood: 60 tasks from one peer: {dict(counts)}; a polite neighbour got {polite}/10")
+
+    def cancel(self) -> None:
+        target = self.fresh(2)  # even: runs the (stub) agent
+        caller = self.agents[next(i for i in self.neighbours(2) if (2, i) not in self.restricted)]
+        started = []
+        for _ in range(2):  # fill the target's slow pool (2 workers) with long agent runs
+            _, text, out = caller.ask("agent.ask", {"prompt": "sleep:60 long job"}, peer=target.id, wait_seconds=1)
+            started.append(out)
+            if out.get("status") != "running":
+                self.log(f"cancel: expected a running task, got: {text[:200]}")
+        time.sleep(0.5)
+        pids = [int(p.read_text()) for p in target.home.glob("*.pid")]
+        for out in started:
+            res = caller.tool("mesh_cancel", peer=target.id, task_id=out.get("task_id") or "-")
+            status = (res.get("structuredContent") or {}).get("status")
+            self.record(
+                phase="cancel",
+                skill="agent.ask",
+                outcome="ok" if status == "cancelled" else "CANCEL_BUG",
+                detail=f"running then {status}",
+            )
+        time.sleep(1.5)  # the node checks for cancellation every 0.5 s, then stops the agent
+        alive = [pid for pid in pids if _alive(pid)]
+        self.record(
+            phase="cancel",
+            skill="agent.ask",
+            outcome="CANCEL_BUG" if alive or len(pids) != 2 else "ok",
+            detail=f"agent processes started {len(pids)}, still alive {len(alive)}",
+        )
+        t0 = time.perf_counter()  # the slots are free again: a quick task isn't stuck behind 60 s runs
+        ok, _, out = caller.ask("agent.ask", {"prompt": "sleep:0.1 quick"}, peer=target.id, wait_seconds=10)
+        took = time.perf_counter() - t0
+        self.record(
+            phase="cancel",
+            skill="agent.ask",
+            outcome="ok" if ok and took < 5 else "CANCEL_BUG",
+            detail=f"next agent task {out.get('status')} in {took:.1f}s",
+        )
+        self.log(
+            f"cancel: 2 long agent runs cancelled, {len(alive)} of {len(pids)} agent processes still alive, "
+            f"next task {out.get('status')} in {took:.1f}s"
+        )
 
     # -- run and report
 
@@ -441,7 +519,8 @@ class Swarm:
         watchdog.start()
         try:
             self.build()
-            for scenario in (self.steady, self.churn, self.permissions, self.interception, self.flood):
+            scenarios = (self.steady, self.churn, self.permissions, self.interception, self.flood, self.cancel)
+            for scenario in scenarios:
                 if not self.stop.is_set():
                     scenario()
             return self.report()

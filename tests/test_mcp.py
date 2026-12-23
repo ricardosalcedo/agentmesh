@@ -6,9 +6,10 @@ import sys
 import time
 
 import pytest
-from helpers import NodeProc, pair
+from helpers import NodeProc, pair, wait_for
 
-TOOL_NAMES = {"mesh_status", "mesh_peers", "mesh_discover", "mesh_ask"}
+TOOL_NAMES = {"mesh_status", "mesh_peers", "mesh_discover", "mesh_ask", "mesh_task", "mesh_cancel"}
+WRITES = {"mesh_ask", "mesh_cancel"}
 TRUST_WORDS = ("pair", "approve", "reject", "allow", "connect", "remove", "block")
 
 
@@ -47,6 +48,21 @@ class McpClient:
         assert reply["id"] == self.next_id
         return reply
 
+    def send(self, msg: dict) -> None:
+        assert self.proc.stdin
+        self.proc.stdin.write(json.dumps(msg) + "\n")
+        self.proc.stdin.flush()
+
+    def read_until(self, mid: int) -> tuple[dict, list[dict]]:
+        """Read lines until the reply to `mid`; return it and the notifications before it."""
+        assert self.proc.stdout
+        notes = []
+        while True:
+            msg = json.loads(self.proc.stdout.readline())
+            if msg.get("id") == mid:
+                return msg, notes
+            notes.append(msg)
+
     def call(self, tool: str, **arguments) -> dict:
         return self.request("tools/call", {"name": tool, "arguments": arguments})["result"]
 
@@ -82,8 +98,8 @@ def test_handshake_and_tool_list(nodes, mcp):
     for name, tool in tools.items():
         assert tool["inputSchema"]["type"] == "object"
         assert tool["outputSchema"]["type"] == "object"
-        assert tool["annotations"]["readOnlyHint"] is (name != "mesh_ask")
-        assert tool["annotations"]["destructiveHint"] is False
+        assert tool["annotations"]["readOnlyHint"] is (name not in WRITES)
+        assert tool["annotations"]["destructiveHint"] is (name == "mesh_cancel")
 
 
 def test_unknown_protocol_version_gets_the_newest(nodes, mcp):
@@ -215,3 +231,91 @@ def test_protocol_errors(nodes, mcp):
     assert m.request("ping")["result"] == {}
     bad_args = m.request("tools/call", {"name": "mesh_status", "arguments": [1]})["result"]
     assert bad_args["isError"] is True
+
+
+# ---------------------------------------------------------------- long tasks: progress and cancel
+
+
+def test_a_task_still_running_is_not_an_error_and_can_be_followed(slow_peer, mcp):
+    a, b, _ = slow_peer
+    m = mcp(a)
+    res = m.call("mesh_ask", skill="test.slow", input={"seconds": 2}, wait_seconds=1)
+    assert "isError" not in res
+    out = res["structuredContent"]
+    assert out["status"] == "running"
+    assert out["progress"].startswith("step ")
+    assert "mesh_task" in out["note"]
+
+    m.next_id += 1
+    params = {"name": "mesh_task", "arguments": {"peer": b.id, "task_id": out["task_id"], "wait_seconds": 10}}
+    m.send(
+        {
+            "jsonrpc": "2.0",
+            "id": m.next_id,
+            "method": "tools/call",
+            "params": {**params, "_meta": {"progressToken": "t1"}},
+        }
+    )
+    reply, notes = m.read_until(m.next_id)
+    done = reply["result"]["structuredContent"]
+    assert done["status"] == "completed"
+    assert done["result"]["steps"] >= 5
+    progress = [n["params"] for n in notes if n.get("method") == "notifications/progress"]
+    assert progress, "no progress notifications"
+    assert all(p["progressToken"] == "t1" for p in progress)
+    assert [p["progress"] for p in progress] == sorted({p["progress"] for p in progress})  # strictly increasing
+    assert any("step" in p["message"] for p in progress)
+
+
+def test_mesh_cancel_stops_the_skill_on_the_peer(slow_peer, mcp):
+    a, b, flag = slow_peer
+    m = mcp(a)
+    out = m.call("mesh_ask", skill="test.slow", input={"seconds": 30}, wait_seconds=1)["structuredContent"]
+    res = m.call("mesh_cancel", peer=b.id, task_id=out["task_id"])
+    assert "isError" not in res
+    assert res["structuredContent"]["status"] == "cancelled"
+    assert wait_for(flag), "the skill never saw the cancel"
+    later = m.call("mesh_task", peer=b.id, task_id=out["task_id"])
+    assert later["isError"] is True  # following a cancelled task reports it
+    assert later["structuredContent"]["status"] == "cancelled"
+
+
+def test_client_cancellation_cancels_the_remote_task(slow_peer, mcp):
+    a, _, flag = slow_peer
+    m = mcp(a)
+    m.next_id += 1
+    asked = m.next_id
+    m.send(
+        {
+            "jsonrpc": "2.0",
+            "id": asked,
+            "method": "tools/call",
+            "params": {"name": "mesh_ask", "arguments": {"skill": "test.slow", "input": {"seconds": 30}}},
+        }
+    )
+    time.sleep(1.5)  # the task is running on bob
+    m.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": asked, "reason": "user"}})
+    assert wait_for(flag), "cancelling the MCP request did not cancel the task on the peer"
+    reply = m.request("ping")  # the loop still answers, and the cancelled call sent no reply
+    assert reply["result"] == {}
+
+
+def test_calls_run_concurrently(slow_peer, mcp):
+    a, _, _ = slow_peer
+    m = mcp(a)
+    m.next_id += 1
+    slow_id = m.next_id
+    m.send(
+        {
+            "jsonrpc": "2.0",
+            "id": slow_id,
+            "method": "tools/call",
+            "params": {"name": "mesh_ask", "arguments": {"skill": "test.slow", "input": {"seconds": 2}}},
+        }
+    )
+    t0 = time.perf_counter()
+    status = m.call("mesh_status")
+    assert time.perf_counter() - t0 < 1.5  # not stuck behind the 2-second task
+    assert "isError" not in status
+    reply, _ = m.read_until(slow_id)
+    assert reply["result"]["structuredContent"]["status"] == "completed"

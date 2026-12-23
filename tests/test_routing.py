@@ -45,7 +45,7 @@ def test_ask_fails_over_and_remembers_the_failure(no_failures, monkeypatch, tmp_
         store.put(p, _peer(p))
     tried = []
 
-    def fake_send(_settings, peer, skill, payload, wait):
+    def fake_send(_settings, peer, skill, payload, wait, **_kw):
         tried.append(peer["id"])
         if peer["id"] == "a":
             raise client.MeshError("connection refused")
@@ -94,7 +94,7 @@ def test_ask_refetches_cards_when_no_cached_card_has_the_skill(cards, monkeypatc
     client.refresh_cards(store)
     for p in "abc":  # cached cards are old: only echo
         store.put(p, {"card": {"skills": [{"id": "echo"}]}})
-    monkeypatch.setattr(client, "send_task", lambda _s, peer, *_a: {"status": "completed", "peer": peer["id"]})
+    monkeypatch.setattr(client, "send_task", lambda _s, peer, *_a, **_k: {"status": "completed", "peer": peer["id"]})
     assert client.ask(None, store, "new.skill", {})["status"] == "completed"
     assert len(fetched) == 6  # one forced refresh found the new skill
 
