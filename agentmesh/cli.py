@@ -12,8 +12,8 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from . import __version__, client, discovery, skills
-from .config import PENDING, Json, PeerStore, home, load_settings, save_settings
-from .identity import display_fingerprint
+from .config import OUTGOING, PENDING, Json, PeerStore, home, load_settings, save_settings
+from .identity import display_fingerprint, node_id
 
 Command = Callable[[argparse.Namespace], None]
 
@@ -253,6 +253,27 @@ def _finish_task(res: dict[str, Any], t0: float) -> None:
         sys.exit(1)
 
 
+def cmd_rotate_key(_: argparse.Namespace) -> None:
+    s, peers = load_settings(), PeerStore()
+    unfinished = peers.with_status(OUTGOING) + peers.with_status(PENDING)
+    try:
+        result = client.rotate_key(s, peers)
+    except client.MeshError as e:
+        sys.exit(f"error: {e}")
+    print(f"old key: {display_fingerprint(result['old'])}")
+    print(f"new key: {display_fingerprint(result['new'])}")
+    print(f"new id:  {node_id(result['new'])}")
+    for peer_id in result["told"]:
+        print(f"  told {peer_id}")
+    for peer_id, error in result["pending"].items():
+        print(f"  not yet: {peer_id} ({error})")
+    if result["pending"]:
+        print("Peers not reached yet are told when the node runs, or when it next calls them.")
+    for p in unfinished:
+        print(f"  unfinished pairing with {p['id']} ({p.get('status')}): it will need pairing again")
+    print("Start the node again with:  agentmesh serve")
+
+
 def cmd_mcp(_: argparse.Namespace) -> None:
     from .mcp import run
 
@@ -296,6 +317,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--note", help="message shown to the other owner")
     p.add_argument("--fingerprint", help="the key fingerprint the other owner gave you; refuses to pair on mismatch")
 
+    add("rotate-key", cmd_rotate_key, "replace this node's key; peers follow it without re-pairing")
     add("requests", cmd_requests, "list pairing requests waiting for you")
     add("peers", cmd_peers, "list all peers")
 

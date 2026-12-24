@@ -8,6 +8,8 @@ Routes
   GET  /a2a/tasks/<id>           poll a task; ?wait=S&after=N holds the request until the
                                  task's progress passes N or it ends (auth: peer token)
   POST /a2a/tasks/<id>/cancel    cancel a task         (auth: peer token)
+  POST /a2a/rotate               the peer rotated its key: follow its signed chain (auth: peer token)
+  GET  /.well-known/agentmesh-rotation   this node's rotation chain, if it ever rotated (public)
 """
 
 from __future__ import annotations
@@ -26,8 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from . import PROTOCOL_VERSION, __version__, discovery, identity, skills
-from .client import DONE, MAX_SERVER_WAIT, MeshError, agent_card, approve
+from . import PROTOCOL_VERSION, __version__, discovery, identity, rotation, skills
+from .client import DONE, MAX_SERVER_WAIT, MeshError, agent_card, approve, push_rotation
 from .config import (
     BLOCKED,
     CONNECTED,
@@ -111,6 +113,14 @@ class PeerLimiter:
         with self.lock:
             self.in_flight[peer_id] = max(0, self.in_flight.get(peer_id, 0) - 1)
 
+    def rename(self, old_id: str, new_id: str) -> None:
+        """A peer rotated its key: its budget and its tasks in flight move with it."""
+        with self.lock:
+            if old_id in self.tokens:
+                self.tokens[new_id] = self.tokens.pop(old_id)
+            if old_id in self.in_flight:
+                self.in_flight[new_id] = self.in_flight.pop(old_id)
+
 
 class Node:
     def __init__(self, settings: Settings, peers: PeerStore | None = None, workers: int = 4, slow_workers: int = 2):
@@ -141,10 +151,27 @@ class Node:
         self.settings.port = self.httpd.server_address[1]  # resolves port 0 in tests
         if self.settings.discovery:
             discovery.start(lambda: agent_card(self.settings), self.stop_event)
+        if rotation.load()["pending"]:
+            threading.Thread(target=self._tell_peers_about_rotation, daemon=True).start()
         if block:
             self.httpd.serve_forever()
         else:
             threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def _tell_peers_about_rotation(self) -> None:
+        """Our key was rotated and some peers haven't confirmed: tell them now and then
+        every few minutes, until all have (peer_call also tells one just before calling it)."""
+        while not self.stop_event.is_set():
+            try:
+                result = push_rotation(self.settings, self.peers)
+            except Exception as e:  # keep trying; a bad moment must not kill the thread
+                self.audit("rotate_push_error", error=type(e).__name__)
+            else:
+                for peer_id in result["told"]:
+                    self.audit("rotate_told", peer=peer_id)
+                if not result["pending"]:
+                    return
+            self.stop_event.wait(rotation.RESEND_EVERY)
 
     def shutdown(self) -> None:
         self.stop_event.set()
@@ -231,6 +258,27 @@ class Node:
         self.peers.put(peer["id"], {"status": CONNECTED, "token_out": token, "card": card, "connected_at": time.time()})
         self.audit("connected", peer=peer["id"])
         return {"status": CONNECTED}
+
+    def on_rotate(self, headers: Mapping[str, str], body: Json) -> Json:
+        """A peer replaced its key. Follow its chain from the key we pinned, after checking
+        every signature, and move its record (tokens and permissions too) to the new id."""
+        peer = self.authenticate(headers)
+        try:
+            new_fp = rotation.follow(body.get("chain"), peer["fingerprint"])
+        except rotation.RotationError as e:
+            raise HTTPError(400, str(e)) from None
+        if identity.fingerprints_match(new_fp, peer["fingerprint"]):
+            return {"id": peer["id"], "fingerprint": new_fp}
+        old_id, new_id = peer["id"], identity.node_id(new_fp)
+        card = {**peer.get("card", {}), "id": new_id, "fingerprint": new_fp}
+        self.peers.rename(old_id, new_id, fingerprint=new_fp, card=card)
+        with self.tasks_lock:
+            for task in self.tasks.values():
+                if task.get("peer") == old_id:
+                    task["peer"] = new_id  # its unfinished tasks stay its own
+        self.limiter.rename(old_id, new_id)
+        self.audit("rotate", peer=old_id, new_id=new_id)
+        return {"id": new_id, "fingerprint": new_fp}
 
     def _authorize_skill(self, peer: Json, skill_id: Any) -> skills.Skill:
         sk = skills.REGISTRY.get(skill_id) if isinstance(skill_id, str) else None
@@ -412,6 +460,12 @@ class _Handler(BaseHTTPRequestHandler):
         parts = url.path.split("/")  # "", "a2a", "tasks", "<id>"
         if url.path == "/.well-known/agent.json":
             self._dispatch(lambda: agent_card(n.settings))
+        elif url.path == "/.well-known/agentmesh-rotation":
+            chain = rotation.public()
+            if chain:
+                self._send(200, chain)
+            else:
+                self._send(404, {"error": "this node never rotated its key"})
         elif len(parts) == 4 and parts[1:3] == ["a2a", "tasks"]:
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
             self._dispatch(lambda: n.on_task_get(self._headers(), parts[3], query))
@@ -424,6 +478,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/a2a/connect": lambda: n.on_connect(self._body()),
             "/a2a/accept": lambda: n.on_accept(self._headers(), self._body()),
             "/a2a/tasks": lambda: n.on_task(self._headers(), self._body()),
+            "/a2a/rotate": lambda: n.on_rotate(self._headers(), self._body()),
         }
         parts = self.path.split("/")  # "", "a2a", "tasks", "<id>", "cancel"
         route = routes.get(self.path)

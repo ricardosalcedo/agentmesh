@@ -76,7 +76,7 @@ user reviewing it.
 | `no connected peer offers '<skill>'` | no paired peer has that skill | call `mesh_peers`; pick another skill or tell the user |
 | `not allowed` | that peer's owner has not granted this node that skill | tell the user; only the peer's owner can change it |
 | `unknown peer` / `not connected` | wrong id, or pairing is not finished | call `mesh_peers` for valid ids |
-| `the node's key changed` | possible interception: the peer presented a different key than the one pinned | **stop**. Tell the user to confirm with the peer's owner before doing anything else. Never try to work around it |
+| `the node's key changed` | possible interception: the peer presented a different key than the one pinned, and no rotation signed by the old key vouches for it (a key the owner rotated is followed automatically) | **stop**. Tell the user to confirm with the peer's owner before doing anything else. Never try to work around it |
 | connection refused / timed out | the peer is offline | try another peer or later |
 | argument errors (`` `input` must be an object ``) | your call was malformed | fix the call and retry |
 

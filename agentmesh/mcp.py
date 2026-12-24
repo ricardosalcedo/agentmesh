@@ -35,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import PROTOCOL_VERSION, __version__, client, discovery, skills
+from . import PROTOCOL_VERSION, __version__, client, discovery, rotation, skills
 from .config import BLOCKED, CONNECTED, OUTGOING, PENDING, Json, PeerStore, home, load_settings
 from .identity import display_fingerprint
 
@@ -343,18 +343,6 @@ def _call() -> Call:
 # ---------------------------------------------------------------- tools
 
 
-def _node_running(settings: Any) -> bool:
-    """True if this node answers on its port with its own key."""
-    for url in (f"https://127.0.0.1:{settings.port}", settings.url):
-        try:
-            card = client.fetch_card(url, pin=settings.fingerprint)
-        except client.MeshError:
-            continue
-        if card.get("id") == settings.id:
-            return True
-    return False
-
-
 def tool_status(args: Json) -> Json:
     _no_extra(args, set())
     settings, peers = load_settings(), PeerStore().all()
@@ -363,7 +351,7 @@ def tool_status(args: Json) -> Json:
     counts = dict.fromkeys((CONNECTED, PENDING, OUTGOING, BLOCKED), 0)
     for p in peers.values():
         counts[p.get("status", "")] = counts.get(p.get("status", ""), 0) + 1
-    running = _node_running(settings)
+    running = client.node_running(settings)
     hints = []
     if not running:
         hints.append("The node is not running: the user can start it with `agentmesh serve`.")
@@ -374,6 +362,12 @@ def tool_status(args: Json) -> Json:
         )
     if not counts[CONNECTED]:
         hints.append("No connected peers yet; pairing is done by the user with the CLI (see /mesh-pair).")
+    waiting = rotation.load()["pending"]
+    if waiting:
+        hints.append(
+            f"This node's key was rotated and {len(waiting)} peer(s) haven't confirmed the new key yet; "
+            "they are told when the node runs or calls them."
+        )
     local = [s.id for s in skills.public_skills()]
     return {
         "id": settings.id,

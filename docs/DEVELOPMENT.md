@@ -80,6 +80,9 @@ repository settings and require the `CI` jobs and `CodeQL`.
 - `tests/test_tasks.py`: progress, long-polling and cancellation on a node, including a
   cancelled `agent.ask` stopping its process, an older peer without these features, and the
   `task` / `cancel` CLI commands.
+- `tests/test_rotation.py`: key rotation: the signature and chain checks (forged, broken,
+  from another key), and real nodes following a rotation whether online, offline or calling
+  first, while a new key without a valid chain is still refused.
 - `tests/test_swarm.py`: a 6-node swarm (below) on every test run, about 7 seconds.
 
 Coverage includes the node subprocesses (`patch = ["subprocess"]` in

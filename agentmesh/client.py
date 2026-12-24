@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import secrets
 import ssl
 import threading
@@ -14,11 +15,24 @@ from http.client import HTTPException, HTTPSConnection
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import PROTOCOL_VERSION
-from .config import CONNECTED, OUTGOING, PENDING, InvalidURLError, Json, PeerStore, Settings, check_url, new_token
+from . import PROTOCOL_VERSION, rotation
+from .config import (
+    CONNECTED,
+    OUTGOING,
+    PENDING,
+    InvalidURLError,
+    Json,
+    PeerStore,
+    Settings,
+    check_url,
+    file_lock,
+    home,
+    new_token,
+)
 from .identity import (
     IdentityError,
     client_context,
+    create_at,
     display_fingerprint,
     fingerprint_of_cert,
     fingerprints_match,
@@ -149,12 +163,135 @@ def fetch_card(url: str, pin: str | None = None, timeout: float = 10) -> Json:
 
 
 def peer_call(settings: Settings, peer: Json, method: str, path: str, body: Any = None) -> Any:
-    """Authenticated request to a paired peer, pinned to its key."""
+    """Authenticated request to a paired peer, pinned to its key.
+
+    Key rotation is handled on both sides: if we rotated and this peer hasn't been told
+    yet, it is told first; if the peer rotated, its signed rotation chain is checked and
+    followed instead of failing with a key mismatch."""
     if not peer.get("fingerprint"):
         raise MeshError(f"peer {peer['id']} has no pinned key (paired before v0.2): remove it and pair again")
-    return http(
-        method, peer["url"] + path, body, pin=peer["fingerprint"], token=peer["token_out"], agent_id=settings.id
-    )
+    if peer["id"] in rotation.load()["pending"]:
+        with contextlib.suppress(MeshError):
+            push_rotation(settings, PeerStore(), only=peer["id"])
+
+    def call() -> Any:
+        return http(
+            method, peer["url"] + path, body, pin=peer["fingerprint"], token=peer["token_out"], agent_id=settings.id
+        )
+
+    try:
+        return call()
+    except KeyMismatchError:
+        if not follow_rotation(peer):
+            raise
+    return call()  # pinned to the key the peer rotated to
+
+
+# ---- key rotation -----------------------------------------------------------
+
+
+def node_running(settings: Settings) -> bool:
+    """True if this node answers on its port with its own key."""
+    for url in (f"https://127.0.0.1:{settings.port}", settings.url):
+        try:
+            card = fetch_card(url, pin=settings.fingerprint)
+        except MeshError:
+            continue
+        if card.get("id") == settings.id:
+            return True
+    return False
+
+
+def rotate_key(settings: Settings, peers: PeerStore) -> Json:
+    """Replace this node's key with a new one that peers can follow without re-pairing.
+
+    The node must be stopped: it loads its TLS key once at start. Returns
+    {"old", "new", "told", "pending"} with fingerprints and peer ids."""
+    if node_running(settings):
+        raise MeshError("stop the node first (it serves its key until it restarts), then run rotate-key again")
+    old = settings.identity
+    base = home()
+    new_key, new_cert = base / "node.key.new", base / "node.crt.new"
+    new_fp = create_at(new_key, new_cert)
+    with file_lock(base / rotation.ROTATION_FILE):
+        record = rotation.load(base)
+        record["chain"].append(rotation.make_statement(old.key_path, new_fp))
+        for p in peers.connected():
+            record["pending"].setdefault(p["id"], old.fingerprint)  # what each peer pins now
+        rotation.save(record, base)  # the signed statement is on disk before the old key goes
+    os.replace(new_key, old.key_path)
+    os.replace(new_cert, old.cert_path)
+    result = push_rotation(settings, peers)
+    return {"old": old.fingerprint, "new": new_fp, **result}
+
+
+def push_rotation(settings: Settings, peers: PeerStore, only: str | None = None) -> Json:
+    """Tell peers that still pin an old key of ours about the rotation chain.
+    Returns {"told": [peer ids], "pending": {peer id: error}}."""
+    base = home()
+    record = rotation.load(base)
+    told: list[str] = []
+    failed: dict[str, str] = {}
+    for peer_id, known in record["pending"].items():
+        if only and peer_id != only:
+            continue
+        peer = peers.get(peer_id)
+        if not peer or peer.get("status") != CONNECTED:
+            told.append(peer_id)  # removed or blocked since: nobody left to tell
+            continue
+        body = {"chain": record["chain"]}
+        args = {"pin": peer["fingerprint"], "token": peer.get("token_out")}
+        try:
+            try:
+                http("POST", peer["url"] + "/a2a/rotate", body, agent_id=node_id(known), **args)
+            except MeshError as e:
+                if " 401 " not in str(e):
+                    raise
+                # The peer may have followed the chain itself already and know our new id.
+                http("POST", peer["url"] + "/a2a/rotate", body, agent_id=settings.id, **args)
+        except MeshError as e:
+            failed[peer_id] = str(e)
+            continue
+        told.append(peer_id)
+    if told:
+        with file_lock(base / rotation.ROTATION_FILE):
+            latest = rotation.load(base)
+            for peer_id in told:
+                latest["pending"].pop(peer_id, None)
+            rotation.save(latest, base)
+    return {"told": told, "pending": failed}
+
+
+def follow_rotation(peer: Json) -> bool:
+    """The peer presented a different key. If it publishes a rotation chain signed by the
+    key we pinned and ending at the key it presents now, re-pin it (updating `peer` in
+    place and in the store) and return True. Anything else: False, and the caller reports
+    the mismatch."""
+    try:
+        published, observed = _request(
+            "GET",
+            peer["url"] + "/.well-known/agentmesh-rotation",
+            None,
+            pin=None,
+            token=None,
+            agent_id=None,
+            timeout=CARD_TIMEOUT,
+        )
+        new_fp = rotation.follow(published.get("chain") if isinstance(published, dict) else None, peer["fingerprint"])
+    except (MeshError, rotation.RotationError):
+        return False
+    if not fingerprints_match(new_fp, observed) or fingerprints_match(new_fp, peer["fingerprint"]):
+        return False
+    new_id = node_id(new_fp)
+    card = {**peer.get("card", {}), "id": new_id, "fingerprint": new_fp}
+    try:
+        PeerStore().rename(peer["id"], new_id, fingerprint=new_fp, card=card)
+    except KeyError:
+        return False
+    with _failed_lock:
+        _failed_at.pop(peer["id"], None)
+    peer.update(id=new_id, fingerprint=new_fp, card=card)
+    return True
 
 
 # ---- pairing ---------------------------------------------------------------
@@ -389,6 +526,11 @@ def refresh_cards(peers: PeerStore, max_age: float = CARD_TTL) -> None:
 def _refresh_card(peers: PeerStore, peer: Json) -> None:
     update: Json = {"card_checked": time.time()}
     with contextlib.suppress(MeshError):
-        update["card"] = fetch_card(peer["url"], pin=peer["fingerprint"], timeout=CARD_TIMEOUT)
+        try:
+            update["card"] = fetch_card(peer["url"], pin=peer["fingerprint"], timeout=CARD_TIMEOUT)
+        except KeyMismatchError:
+            if not follow_rotation(peer):  # re-pins `peer` (and its id) when the rotation checks out
+                raise
+            update["card"] = fetch_card(peer["url"], pin=peer["fingerprint"], timeout=CARD_TIMEOUT)
         update["last_seen"] = update["card_checked"]
     peers.put(peer["id"], update)

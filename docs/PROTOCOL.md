@@ -115,6 +115,38 @@ reports that it can't cancel.
 | 404 | skill not offered, or task not found / not yours, or (on an older node) no cancel endpoint |
 | 413 | body larger than 1 MB |
 
+## Key rotation
+
+A node's id comes from its key, so a new key is a new id. A node that replaces its key
+(`agentmesh rotate-key`) proves the change with a statement signed by the old key:
+
+```json
+{"v": 1, "old_spki": "<base64 DER SubjectPublicKeyInfo of the old key>",
+ "new_fingerprint": "<64 hex: SHA-256 of the new key>", "issued": 1767000000,
+ "signature": "<base64 ECDSA P-256 / SHA-256 signature>"}
+```
+
+The signature covers the other four fields as JSON with sorted keys and no spaces
+(`{"issued":…,"new_fingerprint":"…","old_spki":"…","v":1}`). Statements form a chain, oldest
+first, at most 32 long; each one after the first must be signed by the key the one before it
+named.
+
+To follow a chain from a pinned fingerprint `P`: find the first statement whose `old_spki`
+hashes to `P`, then for it and every later one check that `old_spki` hashes to the current
+key and the signature verifies; the current key becomes `new_fingerprint`. If the last
+statement already names `P`, there is nothing to do. Anything else is refused. On success,
+move the peer's record to `agent-` + the first 20 hex characters of the new fingerprint,
+keeping its tokens and permissions.
+
+`POST /a2a/rotate` with `{"chain": [...]}` and the usual task headers (the caller's old id
+and token). The node follows the chain from the key it pinned for that peer and returns
+`{"id", "fingerprint"}`; 400 if the chain doesn't check out. Sending it again is harmless.
+
+`GET /.well-known/agentmesh-rotation` returns `{"chain": [...]}`, or 404 if the node never
+rotated. It is public: the chain is self-verifying. A caller whose pinned key no longer
+matches fetches it and re-pins only if the chain verifies from the pinned key **and** ends
+at the key the node just presented over TLS; otherwise it reports the key change as before.
+
 ## LAN discovery
 
 Nodes send `{"protocol", "id", "name", "url", "fingerprint"}` as a UDP datagram to multicast
