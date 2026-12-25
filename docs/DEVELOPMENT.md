@@ -54,7 +54,7 @@ flowchart LR
     quality["quality<br/>ruff · format · mypy · DRY"]
     security["security<br/>bandit · pip-audit"]
     test["test matrix<br/>Ubuntu: Python 3.10 – 3.13<br/>macOS: Python 3.12<br/>coverage ≥ 75%"]
-    swarm["swarm<br/>16 nodes · simulated agents<br/>6 scenarios, $0"]
+    swarm["swarm<br/>16 nodes · simulated agents<br/>7 scenarios, $0"]
     codeql["CodeQL<br/>security-extended"]
     deps["dependency review<br/>(pull requests only)"]
     quality & security & test & swarm --> build["build<br/>wheel + sdist · twine check<br/>install smoke test"]
@@ -105,6 +105,7 @@ leaves the machine. Nodes (40), tasks (200 per agent) and time are capped.
 | interception | an impostor with a new key answers at a node's address; every caller refuses ("key changed") and the impostor receives no task |
 | flood | one peer fires 60 tasks at a node at once; it is rate-limited while a polite neighbour keeps getting answers |
 | cancel | a peer starts two long `agent.ask` runs, gets `running` back and cancels them; both are reported cancelled, the agent processes on the other node are stopped, and the next task there isn't stuck behind them |
+| rotation | a node rotates its key while one peer is offline; online peers re-pin at once, both directions work under the new id, a permission set on the old id still holds, and the offline peer follows the signed chain when it calls the old id |
 
 ```bash
 python tools/swarm.py --nodes 16 --tasks 25 --seed 7

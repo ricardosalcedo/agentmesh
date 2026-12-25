@@ -75,8 +75,14 @@ BUG_OUTCOMES = {
     "FAIRNESS_BUG",
     "RATE_LIMIT_BUG",
     "CANCEL_BUG",
+    "ROTATION_BUG",
     "hung",
 }
+
+
+def is_bug(outcome: str) -> bool:
+    """A broken invariant. Any outcome named *_BUG counts, so a new scenario can't be missed."""
+    return outcome in BUG_OUTCOMES or outcome.endswith("_BUG")
 
 
 def free_port() -> int:
@@ -511,6 +517,48 @@ class Swarm:
             f"next task {out.get('status')} in {took:.1f}s"
         )
 
+    def rotation(self) -> None:
+        """Rotate one node's key while one of its peers is offline. Every peer must follow the
+        signed rotation without re-pairing, keep its permissions, and talk to the new key."""
+        rot = max(
+            range(len(self.nodes)), key=lambda i: (any(p == i for _, p in self.restricted), len(self.neighbours(i)))
+        )
+        node, around = self.nodes[rot], self.neighbours(rot)
+        offline = around[-1]
+        online = around[:-1]
+        old_id = node.id
+        self.nodes[offline].stop()
+        node.stop()
+        out = node.cli("rotate-key")
+        node.start()  # picks up the new id from `agentmesh card`
+
+        def check(ok: bool, detail: str) -> None:
+            self.record(phase="rotation", skill="-", outcome="ok" if ok else "ROTATION_BUG", detail=detail)
+
+        told = {line.split()[1] for line in out.splitlines() if line.strip().startswith("told ")}
+        check(node.id != old_id, f"id {old_id} -> {node.id}")
+        check(told == {self.nodes[i].id for i in online}, f"told {len(told)} of {len(online)} online peers")
+        check(self.nodes[offline].id not in told, "the offline peer was not counted as told")
+        for i in online:  # online peers re-pinned at once, under the new id only
+            peers = json.loads((self.nodes[i].home / "peers.json").read_text())
+            check(peers.get(node.id, {}).get("status") == "connected" and old_id not in peers, f"{i} re-pinned")
+            ok, text, _ = self.agents[i].ask("echo", {"after": "rotation"}, peer=node.id)
+            check(ok, f"{i} -> rotated node: {text[:200]}")
+            ok, text, _ = self.agents[rot].ask("echo", {"from": "new key"}, peer=self.nodes[i].id)
+            check(ok, f"rotated node -> {i}: {text[:200]}")
+            if (i, rot) in self.restricted:  # a permission set on the old id still holds
+                _, text, _ = self.agents[rot].ask("agent.ask", {"prompt": "hi"}, peer=self.nodes[i].id)
+                check("not allowed" in text, f"{i} still restricts the rotated node: {text[:200]}")
+        self.nodes[offline].start()  # it calls first, by the id it pinned before the rotation
+        ok, text, _ = self.agents[offline].ask("echo", {"late": 1}, peer=old_id)
+        check(ok, f"offline peer {offline} followed the chain: {text[:200]}")
+        ok, text, _ = self.agents[rot].ask("echo", {"late": 2}, peer=self.nodes[offline].id)
+        check(ok, f"rotated node -> late peer: {text[:200]}")
+        pending = json.loads((node.home / "rotation.json").read_text()).get("pending", {})
+        check(not pending, f"still pending: {sorted(pending)}")
+        bugs = sum(1 for r in self.rows if r["phase"] == "rotation" and r["outcome"] != "ok")
+        self.log(f"rotation: {len(online)} online peers told at once, 1 offline peer followed later; {bugs} bugs")
+
     # -- run and report
 
     def run(self) -> dict[str, Any]:
@@ -519,7 +567,15 @@ class Swarm:
         watchdog.start()
         try:
             self.build()
-            scenarios = (self.steady, self.churn, self.permissions, self.interception, self.flood, self.cancel)
+            scenarios = (
+                self.steady,
+                self.churn,
+                self.permissions,
+                self.interception,
+                self.flood,
+                self.cancel,
+                self.rotation,
+            )
             for scenario in scenarios:
                 if not self.stop.is_set():
                     scenario()
@@ -546,7 +602,7 @@ class Swarm:
                 else {},
                 "served_by": dict(Counter(names.get(r["peer"], r["peer"]) for r in rows if r.get("peer"))),
             }
-        bugs = [r for r in self.rows if r["outcome"] in BUG_OUTCOMES]
+        bugs = [r for r in self.rows if is_bug(r["outcome"])]
         return {
             "config": vars(self.cfg),
             "wall_seconds": round(time.time() - self.t0, 1),
