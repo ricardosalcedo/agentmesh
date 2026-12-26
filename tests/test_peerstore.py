@@ -5,8 +5,10 @@ import multiprocessing
 import socket
 from pathlib import Path
 
+import pytest
 from helpers import NodeProc, is_private
 
+from agentmesh import config
 from agentmesh.config import PeerStore
 
 
@@ -56,3 +58,25 @@ def test_test_nodes_move_off_a_taken_port(tmp_path):
             assert node.card["url"] == node.url
         finally:
             node.stop()
+
+
+def test_windows_sharing_conflicts_are_retried(tmp_path, monkeypatch):
+    """On Windows a file can't be replaced while another process reads it (WinError 5)."""
+    real_replace, calls = Path.replace, []
+
+    def flaky_replace(self, target):
+        calls.append(target)
+        if len(calls) < 3:
+            raise PermissionError(5, "Access is denied")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+    monkeypatch.setattr(config.sys, "platform", "win32")
+    config.write_json(tmp_path / "peers.json", {"a": 1})
+    assert len(calls) == 3
+    assert config.read_json(tmp_path / "peers.json", {}) == {"a": 1}
+
+    monkeypatch.setattr(config.sys, "platform", "linux")  # elsewhere the error is real
+    calls.clear()
+    with pytest.raises(PermissionError):
+        config.write_json(tmp_path / "other.json", {})

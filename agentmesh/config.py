@@ -9,10 +9,11 @@ import secrets
 import socket
 import sys
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
 from .identity import Identity, load_or_create
@@ -65,9 +66,30 @@ def new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+T = TypeVar("T")
+WINDOWS_RETRY_SECONDS = 2.0
+
+
+def _retrying(action: Callable[[], T]) -> T:
+    """Run a file action, retrying briefly on Windows. There a file can't be replaced while
+    another process has it open, nor opened while it is being replaced (PermissionError,
+    WinError 5 or 32), so a node and the CLI touching peers.json together can collide.
+    Elsewhere these errors are real and are raised at once."""
+    deadline = time.monotonic() + WINDOWS_RETRY_SECONDS
+    delay = 0.01
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if str(sys.platform) != "win32" or time.monotonic() > deadline:  # str(): checked at run time
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.2)
+
+
 def read_json(path: Path, default: Any) -> Any:
     try:
-        return json.loads(path.read_text())
+        return json.loads(_retrying(path.read_text))
     except FileNotFoundError:
         return default
 
@@ -81,7 +103,7 @@ def write_json(path: Path, data: Any) -> None:
     try:
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
         os.chmod(tmp, 0o600)
-        tmp.replace(path)
+        _retrying(lambda: tmp.replace(path))
     finally:
         tmp.unlink(missing_ok=True)
 
