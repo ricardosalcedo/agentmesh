@@ -76,7 +76,9 @@ def test_systemd_unit_is_a_user_unit(machine):
     unit = m.path.read_text()
     assert m.path == machine / "home" / ".config" / "systemd" / "user" / "agentmesh.service"
     assert '-m" "agentmesh.cli" "serve"' in unit
-    assert f'Environment="AGENTMESH_HOME={machine / "node"}"' in unit
+    assert (
+        "Environment=" + service._systemd_quote(f"AGENTMESH_HOME={machine / 'node'}") in unit
+    )  # escaped as systemd wants
     assert "Restart=on-failure" in unit and "WantedBy=default.target" in unit
     assert all(call[:2] == ["systemctl", "--user"] for call in fake.calls)
 
