@@ -53,7 +53,7 @@ flowchart LR
     pr(["push / pull request"]) --> quality & security & test & swarm & codeql & deps
     quality["quality<br/>ruff · format · mypy · DRY"]
     security["security<br/>bandit · pip-audit"]
-    test["test matrix<br/>Ubuntu: Python 3.10 – 3.13<br/>macOS: Python 3.12<br/>coverage ≥ 75%"]
+    test["test matrix<br/>Ubuntu: Python 3.10 – 3.13<br/>macOS and Windows: Python 3.12<br/>coverage ≥ 75%"]
     swarm["swarm<br/>16 nodes · simulated agents<br/>7 scenarios, $0"]
     codeql["CodeQL<br/>security-extended"]
     deps["dependency review<br/>(pull requests only)"]
@@ -62,10 +62,15 @@ flowchart LR
 
 | Workflow | When | What |
 |---|---|---|
-| `ci.yml` | every push to `main` and every pull request | quality, security, test matrix (5 jobs), swarm simulation, build |
+| `ci.yml` | every push to `main` and every pull request | quality, security, test matrix (6 jobs), swarm simulation, build |
 | `codeql.yml` | push, pull request, weekly | GitHub's semantic security analysis of the Python code and the workflows |
 | `dependency-review.yml` | pull requests | fails if a change adds a dependency with a moderate-or-worse known vulnerability |
 | Dependabot | weekly | grouped update PRs for Python packages and GitHub Actions |
+
+**Windows notes for contributors.** Never probe a process with `os.kill(pid, 0)`: on Windows signal 0
+is `CTRL_C_EVENT` and interrupts the whole console, pytest included; use `process_alive` in
+`tools/swarm.py` (tests get it from `helpers.py`). Files have no permission bits there, so check
+privacy with `helpers.is_private`. Tests that drive shell scripts are skipped on Windows.
 
 To make these checks mandatory, turn on branch protection for `main` in the
 repository settings and require the `CI` jobs and `CodeQL`.
