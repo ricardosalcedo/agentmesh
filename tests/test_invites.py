@@ -1,10 +1,10 @@
 """One-time invite links: parsing, the store's rules, and pairing real nodes with them."""
 
 import json
-import stat
 import time
 
 import pytest
+from helpers import is_private
 
 from agentmesh import invites
 from agentmesh.invites import InviteError, InviteStore, make_link, parse_link, parse_ttl
@@ -70,7 +70,7 @@ def test_code_works_once_and_only_its_hash_is_stored(tmp_path):
     code, record = store.create(allowed=["echo"])
     raw = (tmp_path / "invites.json").read_text()
     assert code not in raw and record["hash"] in raw
-    assert stat.S_IMODE((tmp_path / "invites.json").stat().st_mode) == 0o600
+    assert is_private(tmp_path / "invites.json")
     used = store.redeem(code, "agent-one")
     assert used["allowed"] == ["echo"] and used["used_by"] == "agent-one"
     with pytest.raises(InviteError):

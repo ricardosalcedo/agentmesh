@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 
 import pytest
-from helpers import ROOT, ZERO_FP, NodeProc, _post, pair
+from helpers import ROOT, ZERO_FP, NodeProc, _post, is_private, pair
 
 # ---------------------------------------------------------------- behaviour
 
@@ -188,4 +188,4 @@ def test_key_files_are_private(nodes):
     for name in ("node.key", "peers.json", "node.json"):
         path = a.home / name
         if path.exists():
-            assert path.stat().st_mode & 0o077 == 0, name
+            assert is_private(path), name

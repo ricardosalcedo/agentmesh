@@ -20,6 +20,12 @@ _UNVERIFIED.check_hostname = False
 _UNVERIFIED.verify_mode = ssl.CERT_NONE
 
 
+def is_private(path: Path) -> bool:
+    """Owner-only on POSIX. Windows has no permission bits (chmod only sets read-only): files
+    there are protected by the user profile's ACLs instead, as SECURITY.md says."""
+    return sys.platform == "win32" or path.stat().st_mode & 0o077 == 0
+
+
 STARTUP_TIMEOUT = 30.0  # seconds; GitHub's macOS runners have needed more than 10
 
 

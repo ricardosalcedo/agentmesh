@@ -2,11 +2,10 @@
 
 import json
 import multiprocessing
-import os
 import socket
 from pathlib import Path
 
-from helpers import NodeProc
+from helpers import NodeProc, is_private
 
 from agentmesh.config import PeerStore
 
@@ -42,7 +41,7 @@ def test_writes_leave_no_temp_files_and_stay_private(tmp_path):
     left = sorted(p.name for p in tmp_path.iterdir())
     assert left == ["peers.json", "peers.json.lock"]
     for name in left:
-        assert os.stat(tmp_path / name).st_mode & 0o077 == 0
+        assert is_private(tmp_path / name)
 
 
 def test_test_nodes_move_off_a_taken_port(tmp_path):

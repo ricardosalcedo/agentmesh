@@ -1,6 +1,7 @@
 """Fast in-process unit tests (no network)."""
 
 import pytest
+from helpers import is_private
 
 from agentmesh import skills
 from agentmesh.config import InvalidURLError, PeerStore, check_url
@@ -49,7 +50,7 @@ def test_peer_store_block_and_remove(tmp_path):
     assert "token_in" not in blocked
     assert store.remove("p1")
     assert not store.remove("p1")
-    assert (tmp_path / "peers.json").stat().st_mode & 0o077 == 0  # owner-only permissions
+    assert is_private(tmp_path / "peers.json")  # owner-only permissions
 
 
 def test_discovery_records_peers_and_ignores_self_and_strangers(tmp_path, monkeypatch):
@@ -75,7 +76,7 @@ def test_identity_is_stable_and_private(tmp_path):
     assert first.fingerprint == again.fingerprint
     assert len(first.fingerprint) == 64
     assert first.id == "agent-" + first.fingerprint[:20]
-    assert (tmp_path / "node.key").stat().st_mode & 0o077 == 0
+    assert is_private(tmp_path / "node.key")
 
 
 def test_fingerprint_formatting_round_trips():
