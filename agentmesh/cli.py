@@ -11,9 +11,9 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from . import __version__, client, discovery, skills
+from . import __version__, client, discovery, invites, skills
 from .config import OUTGOING, PENDING, Json, PeerStore, home, load_settings, save_settings
-from .identity import display_fingerprint, node_id
+from .identity import IdentityError, display_fingerprint, fingerprints_match, node_id, normalize_fingerprint
 
 Command = Callable[[argparse.Namespace], None]
 
@@ -113,15 +113,74 @@ def cmd_discover(a: argparse.Namespace) -> None:
         print(f"    claims key: {_fp(info.get('fingerprint'))}")
 
 
+def _normalized(fingerprint: str) -> str:
+    try:
+        return normalize_fingerprint(fingerprint)
+    except IdentityError as e:
+        raise client.MeshError(str(e)) from None
+
+
 def cmd_connect(a: argparse.Namespace) -> None:
-    p = client.request_connection(load_settings(), PeerStore(), a.url, a.note or "", a.fingerprint)
+    url, fingerprint, code = a.url, a.fingerprint, None
+    if invites.is_link(a.url):
+        try:
+            inv = invites.parse_link(a.url)
+        except invites.InviteError as e:
+            raise client.MeshError(str(e)) from None
+        if fingerprint and not fingerprints_match(_normalized(fingerprint), inv.fingerprint):
+            raise client.MeshError("--fingerprint does not match the key in the invite link")
+        url, fingerprint, code = inv.url, inv.fingerprint, inv.code
+    p = client.request_connection(
+        load_settings(), PeerStore(), url, note=a.note or "", fingerprint=fingerprint, invite=code
+    )
+    if p.get("invite_accepted"):
+        print(f"invite accepted by {p['name']} ({p['id']}); pairing completes in a moment")
+        print("key verified against the fingerprint in the invite link")
+        return
     print(f"requested pairing with {p['name']} ({p['id']}); waiting for them to approve")
-    if a.fingerprint:
+    if fingerprint:
         print("key verified against the fingerprint you gave")
     else:
         print(
             f"their key: {display_fingerprint(p['fingerprint'])}\n"
             "not verified: confirm it with the owner (agentmesh fingerprint), or use --fingerprint next time"
+        )
+
+
+def cmd_invite(a: argparse.Namespace) -> None:
+    s = load_settings()
+    try:
+        ttl = invites.parse_ttl(a.expires)
+    except invites.InviteError as e:
+        raise client.MeshError(str(e)) from None
+    allowed = [x.strip() for x in a.allow.split(",") if x.strip()] if a.allow is not None else None
+    code, record = invites.InviteStore().create(ttl, allowed, a.note or "")
+    print(invites.make_link(s.url, s.fingerprint, code))
+    minutes = round(ttl / 60)
+    skills_ = "your default skills" if allowed is None else (", ".join(allowed) or "no skills")
+    print(
+        f"\nInvite {record['id']}: works once, for {minutes} min, and allows {skills_}."
+        "\nSend it privately: whoever uses it first is paired with you without asking."
+        "\nThey run:  agentmesh connect '<link>'      Cancel it:  agentmesh invites --revoke " + record["id"]
+    )
+    if not s.public_url:
+        print(f"Note: the link uses {s.url}; peers on other networks need agentmesh init --public-url.")
+
+
+def cmd_invites(a: argparse.Namespace) -> None:
+    store = invites.InviteStore()
+    if a.revoke:
+        print(f"revoked {a.revoke}" if store.revoke(a.revoke) else f"no unused invite {a.revoke}")
+        return
+    active = store.active()
+    if not active:
+        print("no unused invites")
+    for inv in active:
+        left = max(0, round((inv["expires"] - time.time()) / 60))
+        allowed = "defaults" if inv.get("allowed") is None else ",".join(inv["allowed"]) or "(nothing)"
+        print(
+            f"{inv['id']}  expires in {left} min  allows: {allowed}"
+            + (f"  note: {inv['note']}" if inv.get("note") else "")
         )
 
 
@@ -280,6 +339,15 @@ def cmd_mcp(_: argparse.Namespace) -> None:
     run()
 
 
+def _add_invite_commands(add: Callable[[str, Command, str], argparse.ArgumentParser]) -> None:
+    p = add("invite", cmd_invite, "make a one-time link that pairs a peer with you without a manual approve")
+    p.add_argument("--expires", default="15m", help="how long the link works: e.g. 15m (default), 2h, 1d; at most 7d")
+    p.add_argument("--allow", help="comma-separated skills the new peer may use (default: your default skills)")
+    p.add_argument("--note", help="a reminder for you of who it is for")
+    p = add("invites", cmd_invites, "list unused invites, or cancel one")
+    p.add_argument("--revoke", metavar="INVITE_ID", help="cancel an unused invite")
+
+
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="agentmesh", description="Peer-to-peer agent-to-agent task exchange.")
     ap.add_argument("--version", action="version", version=__version__)
@@ -312,8 +380,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--seconds", type=float, default=6)
     p.add_argument("--cached", action="store_true", help="show what the running node has heard")
 
-    p = add("connect", cmd_connect, "ask a node to pair with you")
-    p.add_argument("url")
+    _add_invite_commands(add)
+
+    p = add("connect", cmd_connect, "ask a node to pair with you, by URL or invite link")
+    p.add_argument("url", help="the node's https URL, or an agentmesh://invite link")
     p.add_argument("--note", help="message shown to the other owner")
     p.add_argument("--fingerprint", help="the key fingerprint the other owner gave you; refuses to pair on mismatch")
 

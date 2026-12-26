@@ -1,6 +1,6 @@
 ---
 description: Walk through pairing with another AgentMesh node, verifying key fingerprints. You run the commands; Claude only guides.
-argument-hint: "[peer URL, or pending peer id]"
+argument-hint: "[invite link, peer URL, pending peer id, or invite]"
 disable-model-invocation: true
 ---
 
@@ -24,6 +24,22 @@ Steps:
    network you are pairing over does not count.
 
 3. Depending on the argument:
+
+   - **An `agentmesh://invite?` link** (someone sent the user an invite): give
+     them this command to run, with the link in single quotes:
+
+     ```bash
+     agentmesh connect '<LINK>'
+     ```
+
+     Explain: the link carries the other owner's key fingerprint, so the command
+     refuses any other key, and its one-time code pairs them without a manual
+     approve. It only works once and expires.
+
+   - **The word `invite`** (the user wants to invite someone): give them
+     `agentmesh invite --allow <skills> --expires 15m` to run, and explain that
+     they should send the link privately, that whoever uses it first is paired,
+     and that `agentmesh invites --revoke <id>` cancels it.
 
    - **An `https://` URL** (the user is connecting to someone): tell them to get
      the other owner's fingerprint the same trusted way (the other owner runs

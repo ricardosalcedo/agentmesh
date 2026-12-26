@@ -7,6 +7,13 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
 
 ### Added
 
+- **Invite links.** `agentmesh invite` prints a one-time `agentmesh://invite?...` link with
+  the node's key fingerprint and a random code; `agentmesh connect '<link>'` pins that key and
+  pairs without a manual approve, limited to the skills named with `--allow`. Links expire
+  (15 minutes by default, at most 7 days), work once, and can be listed or revoked with
+  `agentmesh invites`. Only a hash of each code is stored. Older nodes ignore the code and
+  leave the request pending (#22).
+
 - **Harness docs.** A Grok section in `docs/INTEGRATIONS.md` (its sandbox blocks MCP
   servers), the tool approval `codex exec` needs, and which setups were tested for real. The
   README has a "Why plug it into your harness" section.

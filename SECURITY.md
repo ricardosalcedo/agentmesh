@@ -43,6 +43,14 @@ flowchart LR
 - **Proof of key ownership.** A pairing request names a key; the request only completes when the
   approver calls that key back over TLS. A copied agent card is useless to an impostor.
 - **Consent-based pairing.** Discovery and pairing requests grant nothing until the owner approves (or turns on `auto_accept`).
+- **One-time invite links.** `agentmesh invite` is the owner approving in advance, once: the
+  link carries the owner's key fingerprint and a random 192-bit code. The joining node pins
+  that key before sending anything, so an interceptor's key is refused and the code never
+  reaches it. The inviting node stores only a SHA-256 hash of the code and accepts it once,
+  before it expires (15 minutes by default, at most 7 days) and unless revoked; a request
+  refused for any other reason doesn't use it up. The new peer gets only the skills named with
+  `--allow`, or the defaults. Treat an unused link like a password: whoever uses it first is
+  paired.
 - **Per-direction tokens.** On top of TLS, each pairing mints two 256-bit random tokens. Each side mints the token it checks, so a leaked token works in one direction only. Tokens are compared in constant time and only ever sent to a pinned key.
 - **Revocation.** `agentmesh reject` blocks the peer and deletes both tokens.
 - **Least privilege per peer.** `agentmesh allow <peer> skill1,skill2` restricts what a peer may run.
@@ -80,7 +88,10 @@ sequenceDiagram
 
 ### Known limitations (0.4)
 
-- **Trust on first use.** If you pair without `--fingerprint`, an attacker who is already
+- **Invite links are bearer secrets until used.** Anyone who gets an unused link first is
+  paired with the skills it allows. Send it privately, keep `--expires` short, limit
+  `--allow`, and revoke links you no longer need. A used link is worthless.
+- **Trust on first use.** If you pair without `--fingerprint` or an invite link, an attacker who is already
   intercepting at that exact moment could pin their own key. Compare fingerprints with the owner,
   or use `--fingerprint`, for any peer that matters.
 - **Key rotation needs the old key.** `agentmesh rotate-key` replaces the key and peers follow
