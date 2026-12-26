@@ -198,6 +198,15 @@ class PeerStore:
             peers[peer_id] = merged
         return merged
 
+    def rename(self, old_id: str, new_id: str, **updates: Any) -> Json:
+        """Move a peer's record to a new id (its key was rotated), keeping tokens and permissions."""
+        with self._updating() as peers:
+            record = peers.pop(old_id, None)
+            if record is None:
+                raise KeyError(old_id)
+            peers[new_id] = {**record, **updates, "id": new_id}
+        return peers[new_id]
+
     def block(self, peer_id: str) -> Json:
         """Revoke both tokens and refuse future requests from this peer."""
         with self._updating() as peers:

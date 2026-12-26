@@ -3,6 +3,21 @@
 AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier is
 `agentmesh/0.2` for every release below; nodes of these versions work together.
 
+## Unreleased
+
+### Added
+
+- **Signed key rotation.** `agentmesh rotate-key` (with the node stopped) replaces the
+  node's key. The old key signs a statement naming the new one, and connected peers follow
+  it without re-pairing, keeping their tokens and permissions. Peers that were offline are
+  told when the node starts, every 5 minutes while it runs, or just before it calls them.
+  A peer that calls first checks the node's published chain
+  (`/.well-known/agentmesh-rotation`) and re-pins only if it is signed by the key it
+  pinned. A replaced key without such a chain is still refused as a possible interception.
+- `mesh_status` says when peers haven't confirmed a rotation yet.
+- The swarm simulation gains a rotation scenario, and any outcome it marks as a bug now
+  fails the run (a new scenario's bugs were previously only counted if listed by hand).
+
 ## 0.4.0
 
 ### Added

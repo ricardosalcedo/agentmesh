@@ -83,10 +83,13 @@ sequenceDiagram
 - **Trust on first use.** If you pair without `--fingerprint`, an attacker who is already
   intercepting at that exact moment could pin their own key. Compare fingerprints with the owner,
   or use `--fingerprint`, for any peer that matters.
-- **Key loss and rotation.** Deleting `node.key` creates a new identity (new id). Peers will refuse
-  the new key until they `remove` and re-pair. There is no signed key-rotation yet.
+- **Key rotation needs the old key.** `agentmesh rotate-key` replaces the key and peers follow
+  it without re-pairing, because the old key signs the change. If `node.key` is lost or
+  deleted instead, the node has a new identity and peers refuse it until they `remove` and
+  re-pair. Peers that miss a rotation follow it later, from the node's published chain.
 - **A stolen `node.key` is a stolen identity.** Protect the home directory; there is no
-  passphrase on the key and no revocation list.
+  passphrase on the key and no revocation. Rotation doesn't help here: whoever holds the old
+  key can sign a rotation too, so after a theft, peers must remove the node and re-pair.
 - **Binds to all interfaces** (`0.0.0.0`) so LAN peers can reach it. Firewall the port, or set
   `"host": "127.0.0.1"` in `node.json` if only local access or a tunnel is needed, or to a
   VPN address such as a Tailscale IP to listen only there (see [docs/REMOTE.md](docs/REMOTE.md)).

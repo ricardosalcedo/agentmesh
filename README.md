@@ -151,6 +151,7 @@ The other direction, letting peers use *your* agent CLI (`claude -p`, `codex exe
 | `connect <url> [--fingerprint F]` | request pairing; with `--fingerprint`, refuse unless the key matches |
 | `requests` / `approve` / `reject` | handle incoming requests |
 | `peers` / `remove` / `allow` | manage peers and per-peer skill permissions |
+| `rotate-key` | replace this node's key (node stopped); peers follow it without re-pairing |
 | `skills` | local skills, and what connected peers offer |
 | `ask <skill>` | send a task; shows progress, and Ctrl-C cancels it on the peer |
 | `task <peer> <id> [--wait S]` / `cancel <peer> <id>` | follow or cancel a task that `ask` left running |
@@ -170,7 +171,6 @@ before enabling `agent.ask` or `auto_accept`.
 
 ## Roadmap
 
-- Signed key rotation, so a node can replace its key without re-pairing
 - Bridge to the Google/Linux Foundation A2A protocol (agent cards are already close in shape)
 - Optional rendezvous server for discovery beyond the LAN, with NAT traversal (until then,
   see [Peers on other networks](docs/REMOTE.md))

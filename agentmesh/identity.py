@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
@@ -133,3 +134,37 @@ def client_context() -> ssl.SSLContext:
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # nosec B501 - replaced by fingerprint pinning
     return ctx
+
+
+def public_spki(key_path: Path) -> bytes:
+    """The DER SubjectPublicKeyInfo of the key in `key_path`; its SHA-256 is the fingerprint."""
+    key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+    return key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def fingerprint_of_spki(spki: bytes) -> str:
+    return hashlib.sha256(spki).hexdigest()
+
+
+def sign(key_path: Path, data: bytes) -> bytes:
+    key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+    if not isinstance(key, ec.EllipticCurvePrivateKey):
+        raise IdentityError("node.key is not an EC key")
+    return key.sign(data, ec.ECDSA(hashes.SHA256()))
+
+
+def verify(spki: bytes, signature: bytes, data: bytes) -> bool:
+    try:
+        key = serialization.load_der_public_key(spki)
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            return False
+        key.verify(signature, data, ec.ECDSA(hashes.SHA256()))
+    except (ValueError, TypeError, InvalidSignature):
+        return False
+    return True
+
+
+def create_at(key_path: Path, cert_path: Path) -> str:
+    """Make a new key pair and certificate at these paths; return its fingerprint."""
+    _create(key_path, cert_path)
+    return fingerprint_of_spki(public_spki(key_path))
