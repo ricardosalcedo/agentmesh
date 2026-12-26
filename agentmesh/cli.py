@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from . import __version__, client, discovery, invites, skills
+from . import __version__, client, daemon, discovery, harnesses, invites, skills
 from .config import OUTGOING, PENDING, Json, PeerStore, home, load_settings, save_settings
 from .identity import IdentityError, display_fingerprint, fingerprints_match, node_id, normalize_fingerprint
 
@@ -60,6 +60,61 @@ def cmd_init(a: argparse.Namespace) -> None:
     print(f"node {s.id} ({s.name}) at {s.url}")
     print(f"key fingerprint: {display_fingerprint(s.fingerprint)}")
     print("start it with:  agentmesh serve")
+
+
+def _confirm(question: str, assume_yes: bool) -> bool:
+    if assume_yes:
+        print(f"{question} yes (--yes)")
+        return True
+    if not sys.stdin.isatty():
+        print(f"{question} skipped: not a terminal (run again with --yes to agree)")
+        return False
+    return input(f"{question} [y/N] ").strip().lower() in {"y", "yes"}
+
+
+def _setup_harnesses(a: argparse.Namespace) -> None:
+    wanted = {x.strip() for x in a.harness.split(",")} if a.harness else None
+    server = harnesses.server_command()
+    found = [h for h in harnesses.all_harnesses() if (wanted is None or h.key in wanted) and h.installed()]
+    if not found:
+        print("\nno supported harness found (see docs/INTEGRATIONS.md to add AgentMesh by hand)")
+        return
+    print("\nharnesses on this machine:")
+    for h in found:
+        if h.configured():
+            print(f"  {h.name}: already set up")
+            continue
+        if not _confirm(f"  Add AgentMesh to {h.name}? This {h.plan(server)}.", a.yes):
+            continue
+        try:
+            h.add(server)
+        except harnesses.HarnessError as e:
+            print(f"  {h.name}: not changed: {e}")
+            continue
+        print(f"  {h.name}: added" + (f" ({h.note})" if h.note else ""))
+
+
+def cmd_up(a: argparse.Namespace) -> None:
+    created = not (home() / "node.json").exists()
+    s = load_settings()
+    if a.name or a.port:
+        s.name, s.port = a.name or s.name, a.port or s.port
+    save_settings(s)
+    print(("created node " if created else "node ") + f"{s.name} ({s.id})")
+    if daemon.is_running(s):
+        print(f"already running at {s.url}")
+    else:
+        pid = daemon.start(s)
+        print(f"running in the background at {s.url} (pid {pid}, log {daemon.log_file()})")
+    print(f"key fingerprint: {display_fingerprint(s.fingerprint)}")
+    if not a.no_harness:
+        _setup_harnesses(a)
+    print("\nnext:  agentmesh invite   (a one-time link to pair with someone)")
+    print("stop:  agentmesh down")
+
+
+def cmd_down(_: argparse.Namespace) -> None:
+    print("stopped" if daemon.stop(load_settings()) else "no background node was running (agentmesh up starts one)")
 
 
 def cmd_serve(a: argparse.Namespace) -> None:
@@ -339,6 +394,16 @@ def cmd_mcp(_: argparse.Namespace) -> None:
     run()
 
 
+def _add_up_commands(add: Callable[[str, Command, str], argparse.ArgumentParser]) -> None:
+    p = add("up", cmd_up, "set up this node, run it in the background and offer to connect your harnesses")
+    p.add_argument("--name")
+    p.add_argument("--port", type=int)
+    p.add_argument("--yes", action="store_true", help="add AgentMesh to every harness found without asking")
+    p.add_argument("--no-harness", action="store_true", help="don't look for harnesses")
+    p.add_argument("--harness", help="only these, comma-separated: claude-code, claude-desktop, codex, grok, vscode")
+    add("down", cmd_down, "stop the node that agentmesh up started")
+
+
 def _add_invite_commands(add: Callable[[str, Command, str], argparse.ArgumentParser]) -> None:
     p = add("invite", cmd_invite, "make a one-time link that pairs a peer with you without a manual approve")
     p.add_argument("--expires", default="15m", help="how long the link works: e.g. 15m (default), 2h, 1d; at most 7d")
@@ -358,6 +423,7 @@ def _parser() -> argparse.ArgumentParser:
         p.set_defaults(fn=fn)
         return p
 
+    _add_up_commands(add)
     p = add("init", cmd_init, "create or update this node's identity and settings")
     p.add_argument("--name")
     p.add_argument("--port", type=int)

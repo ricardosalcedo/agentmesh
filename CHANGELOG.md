@@ -7,6 +7,13 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
 
 ### Added
 
+- **`agentmesh up` and `agentmesh down`.** One command creates the node, runs it in the
+  background and offers to add the MCP server to each harness found: Claude Code, Claude
+  Desktop, Codex and the ChatGPT app for Mac, Grok and VS Code. It asks before each change,
+  adds only an `agentmesh` entry (through the harness's own `mcp add` where it has one),
+  keeps every other setting and saves a backup of a JSON config before its first change.
+  `down` stops the node, and only ever signals a verified `agentmesh serve` process (#21).
+
 - **Invite links.** `agentmesh invite` prints a one-time `agentmesh://invite?...` link with
   the node's key fingerprint and a random code; `agentmesh connect '<link>'` pins that key and
   pairs without a manual approve, limited to the skills named with `--allow`. Links expire

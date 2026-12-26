@@ -67,9 +67,16 @@ flowchart LR
 
 ```bash
 pipx install agentmesh-node  # or: uv tool install agentmesh-node; add [llm] for the Claude-powered skills
-agentmesh init --name alice
-agentmesh serve
+agentmesh up --name alice
 ```
+
+`agentmesh up` creates the node, runs it in the background (log in `~/.agentmesh/serve.log`),
+and offers to add the AgentMesh MCP server to each harness it finds: Claude Code, Claude
+Desktop, Codex and the ChatGPT app for Mac, Grok and VS Code. It asks before changing each
+one and only adds an `agentmesh` entry; `--harness claude-code,vscode` limits it, `--yes`
+agrees to all, `--no-harness` skips this step. `agentmesh down` stops the node.
+
+To run it in the foreground instead: `agentmesh init --name alice`, then `agentmesh serve`.
 
 The PyPI package is `agentmesh-node` (the name `agentmesh` belongs to another project); the
 command it installs is `agentmesh`. From a checkout, or before the first PyPI release: `pip install -e .`.
@@ -190,6 +197,7 @@ The other direction, letting peers use *your* agent CLI (`claude -p`, `codex exe
 
 | | |
 |---|---|
+| `up [--name N] [--port P] [--harness H] [--yes]` / `down` | set up and start the node in the background, offering to connect your harnesses; stop it |
 | `init` | create/update identity and settings (`--name --port --public-url --auto-accept --agent-command`) |
 | `serve` | run the node |
 | `card` | print your agent card |
