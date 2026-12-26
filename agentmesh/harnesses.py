@@ -97,7 +97,8 @@ def _grok_argv(server: Server) -> list[str]:
 
 def _grok_configured() -> bool:
     r = _run(["grok", "mcp", "list"])
-    return r.returncode == 0 and any(line.split()[:1] == [NAME] for line in r.stdout.splitlines())
+    # Grok prints one server per line as "  <name>: <command> <args>".
+    return r.returncode == 0 and any(line.split(":", 1)[0].strip() == NAME for line in r.stdout.splitlines())
 
 
 # ---- harnesses configured by a JSON file --------------------------------------

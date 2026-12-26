@@ -19,7 +19,7 @@ FAKE_CLI = """#!/bin/sh
 echo "$(basename "$0") $*" >> "{log}"
 case "$*" in
   "mcp get agentmesh") [ -f "{root}/$(basename "$0").configured" ] && exit 0 || exit 1 ;;
-  "mcp list") [ -f "{root}/$(basename "$0").configured" ] && echo "agentmesh  stdio"; exit 0 ;;
+  "mcp list") [ -f "{root}/$(basename "$0").configured" ] && echo "  agentmesh: /usr/bin/agentmesh mcp"; exit 0 ;;
   "plugin list") exit 0 ;;
   "mcp add"*) touch "{root}/$(basename "$0").configured"; exit 0 ;;
 esac
