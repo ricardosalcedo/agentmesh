@@ -84,6 +84,8 @@ repository settings and require the `CI` jobs and `CodeQL`.
   from another key), and real nodes following a rotation whether online, offline or calling
   first, while a new key without a valid chain is still refused.
 - `tests/test_swarm.py`: a 6-node swarm (below) on every test run, about 7 seconds.
+- `tests/test_crossmodel.py`: the [cross-model proof](CROSS_MODEL.md) with stub agents:
+  three nodes paired, every direction answered and audited, no models called.
 
 Coverage includes the node subprocesses (`patch = ["subprocess"]` in
 `pyproject.toml`). Nodes stop on SIGTERM cleanly, so their coverage is saved.
