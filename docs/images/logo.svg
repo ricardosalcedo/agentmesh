@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256" role="img" aria-labelledby="t">
+<title id="t">AgentMesh</title>
+<polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="none" stroke="#534AB7" stroke-width="3" stroke-linejoin="round"/>
+<path d="M19 44V22L32 35L45 22V44" fill="none" stroke="#534AB7" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="19" cy="22" r="4" fill="#534AB7"/>
+<circle cx="45" cy="22" r="4" fill="#534AB7"/>
+<circle cx="19" cy="44" r="4" fill="#534AB7"/>
+<circle cx="45" cy="44" r="4" fill="#534AB7"/>
+<circle cx="32" cy="35" r="4.5" fill="#1D9E75"/>
+</svg>
