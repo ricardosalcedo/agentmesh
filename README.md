@@ -10,6 +10,13 @@
 node that (1) makes your local agent available to the people you approve, and
 (2) lets your agent send requests for common tasks to theirs.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/mesh-dark.svg">
+    <img src="docs/images/mesh-light.svg" width="680" alt="Five robot agents, one per tool, pass tasks and results directly to each other; the view widens to a crowd of agents and then a large mesh with no central server.">
+  </picture>
+</p>
+
 It plugs into any agent harness: an **MCP server** (Claude Code, Claude Desktop, Cursor,
 VS Code, Codex, Windsurf, ...), an **Agent Skill**, and a **Claude Code plugin**. See
 [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
