@@ -2,12 +2,12 @@
 
 import itertools
 import json
-import os
 import sys
 import threading
 import time
 
 import pytest
+from helpers import process_alive
 
 from agentmesh import skills
 from agentmesh.config import PeerStore, load_settings
@@ -153,9 +153,7 @@ def test_cancel_stops_the_agent_process(node, tmp_path, monkeypatch):
     assert poll(node, task, wait=0)["progress"] == "agent started"
     node.on_task_cancel(HEADERS, task["id"])
     for _ in range(100):  # AGENT_POLL is 0.5 s; terminate is immediate
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not process_alive(pid):
             break
         time.sleep(0.05)
     else:

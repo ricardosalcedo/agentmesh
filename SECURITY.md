@@ -59,7 +59,7 @@ flowchart LR
 - **No error leakage.** Unexpected errors return a generic 500 without a traceback.
 - **Bounded work.** Skills run on fixed-size worker pools (slow skills such as `agent.ask` and `llm.*` on their own, smaller pool); task history is capped. Each peer is rate-limited (`rate_limit` tasks per minute) and may have at most `max_in_flight` tasks queued or running; over the limit it gets HTTP 429 and its agent fails over to another peer.
 - **Audit log.** Every pairing request, approval and task is appended to `~/.agentmesh/audit.log`.
-- **File permissions.** The private key (`node.key`), `peers.json` and `node.json` are written owner-only (mode 600); JSON files are written atomically.
+- **File permissions.** The private key (`node.key`), `peers.json`, `node.json` and `invites.json` are written owner-only (mode 600); JSON files are written atomically. Windows has no such mode bits: there the files rely on the access rules of your user folder (`%USERPROFILE%\.agentmesh` is readable only by you and administrators by default), so keep `AGENTMESH_HOME` inside your user folder.
 
 ### Risky features (off by default)
 

@@ -284,10 +284,15 @@ def follow_rotation(peer: Json) -> bool:
         return False
     new_id = node_id(new_fp)
     card = {**peer.get("card", {}), "id": new_id, "fingerprint": new_fp}
+    store = PeerStore()
     try:
-        PeerStore().rename(peer["id"], new_id, fingerprint=new_fp, card=card)
+        store.rename(peer["id"], new_id, fingerprint=new_fp, card=card)
     except KeyError:
-        return False
+        # Gone from the store: the peer's own rotation notice (pushed to our node) may have
+        # moved the record a moment ago. That is the same move, already done.
+        moved = store.get(new_id)
+        if not moved or not fingerprints_match(moved.get("fingerprint", ""), new_fp):
+            return False
     with _failed_lock:
         _failed_at.pop(peer["id"], None)
     peer.update(id=new_id, fingerprint=new_fp, card=card)

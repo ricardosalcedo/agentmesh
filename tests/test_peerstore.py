@@ -2,12 +2,13 @@
 
 import json
 import multiprocessing
-import os
 import socket
 from pathlib import Path
 
-from helpers import NodeProc
+import pytest
+from helpers import NodeProc, is_private
 
+from agentmesh import config
 from agentmesh.config import PeerStore
 
 
@@ -42,7 +43,7 @@ def test_writes_leave_no_temp_files_and_stay_private(tmp_path):
     left = sorted(p.name for p in tmp_path.iterdir())
     assert left == ["peers.json", "peers.json.lock"]
     for name in left:
-        assert os.stat(tmp_path / name).st_mode & 0o077 == 0
+        assert is_private(tmp_path / name)
 
 
 def test_test_nodes_move_off_a_taken_port(tmp_path):
@@ -57,3 +58,25 @@ def test_test_nodes_move_off_a_taken_port(tmp_path):
             assert node.card["url"] == node.url
         finally:
             node.stop()
+
+
+def test_windows_sharing_conflicts_are_retried(tmp_path, monkeypatch):
+    """On Windows a file can't be replaced while another process reads it (WinError 5)."""
+    real_replace, calls = Path.replace, []
+
+    def flaky_replace(self, target):
+        calls.append(target)
+        if len(calls) < 3:
+            raise PermissionError(5, "Access is denied")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+    monkeypatch.setattr(config.sys, "platform", "win32")
+    config.write_json(tmp_path / "peers.json", {"a": 1})
+    assert len(calls) == 3
+    assert config.read_json(tmp_path / "peers.json", {}) == {"a": 1}
+
+    monkeypatch.setattr(config.sys, "platform", "linux")  # elsewhere the error is real
+    calls.clear()
+    with pytest.raises(PermissionError):
+        config.write_json(tmp_path / "other.json", {})

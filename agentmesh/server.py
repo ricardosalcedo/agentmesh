@@ -143,7 +143,13 @@ class Node:
 
     def serve(self, *, block: bool = True) -> None:
         handler = type("BoundHandler", (_Handler,), {"node": self})
-        self.httpd = _TLSServer((self.settings.host, self.settings.port), handler)
+        try:
+            self.httpd = _TLSServer((self.settings.host, self.settings.port), handler)
+        except OSError as e:  # in use; Windows also reports a port held by another program as "forbidden"
+            raise MeshError(
+                f"can't listen on {self.settings.host}:{self.settings.port}: the port is in use or not allowed"
+                f" ({e.strerror or e}); pick another with agentmesh init --port"
+            ) from None
         # TLS only. The handshake runs on each connection's own thread (on first read),
         # so a slow or hostile client cannot stall the accept loop.
         tls = identity.server_context(self.settings.identity)

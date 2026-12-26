@@ -7,6 +7,19 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
 
 ### Added
 
+- **Windows in CI.** The test suite, including the 6-node swarm, runs on Windows. A node whose
+  port is taken now says so plainly instead of crashing with a Windows socket error; reading
+  and saving `peers.json` and the other JSON files retries briefly when another process has
+  the file open, which Windows refuses; and the swarm simulator checks process state in a way
+  that works on Windows (#24).
+
+### Fixed
+
+- **Following a key rotation after being offline.** When a peer that missed a rotation came
+  back, the rotated node's notice and the peer's own call could both move its record at once,
+  and the second one reported "the node's key changed". It now accepts a record already moved
+  to the same new key (#24).
+
 - **`agentmesh up` and `agentmesh down`.** One command creates the node, runs it in the
   background and offers to add the MCP server to each harness found: Claude Code, Claude
   Desktop, Codex and the ChatGPT app for Mac, Grok and VS Code. It asks before each change,

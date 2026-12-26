@@ -171,7 +171,24 @@ class Node:
         return str(status) if status else None
 
 
-def _alive(pid: int) -> bool:
+def _alive_windows(pid: int) -> bool:
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def process_alive(pid: int) -> bool:
+    """Whether a process is still running, on every platform (tests use it too)."""
+    if sys.platform == "win32":  # on Windows os.kill(pid, 0) sends Ctrl-C (CTRL_C_EVENT is 0): ask the kernel
+        return _alive_windows(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -496,7 +513,7 @@ class Swarm:
                 detail=f"running then {status}",
             )
         time.sleep(1.5)  # the node checks for cancellation every 0.5 s, then stops the agent
-        alive = [pid for pid in pids if _alive(pid)]
+        alive = [pid for pid in pids if process_alive(pid)]
         self.record(
             phase="cancel",
             skill="agent.ask",

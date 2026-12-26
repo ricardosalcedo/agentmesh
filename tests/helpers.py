@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from agentmesh.config import read_json
+
 ROOT = Path(__file__).resolve().parents[1]
 ZERO_FP = "0" * 64
 
@@ -18,6 +20,21 @@ ZERO_FP = "0" * 64
 _UNVERIFIED = ssl.create_default_context()
 _UNVERIFIED.check_hostname = False
 _UNVERIFIED.verify_mode = ssl.CERT_NONE
+
+
+def process_alive(pid: int) -> bool:
+    """Whether a process still runs. Never os.kill(pid, 0) in a test: on Windows signal 0 is
+    CTRL_C_EVENT, which interrupts the whole console, pytest included."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from swarm import process_alive as alive
+
+    return bool(alive(pid))
+
+
+def is_private(path: Path) -> bool:
+    """Owner-only on POSIX. Windows has no permission bits (chmod only sets read-only): files
+    there are protected by the user profile's ACLs instead, as SECURITY.md says."""
+    return sys.platform == "win32" or path.stat().st_mode & 0o077 == 0
 
 
 STARTUP_TIMEOUT = 30.0  # seconds; GitHub's macOS runners have needed more than 10
@@ -105,7 +122,8 @@ class NodeProc:
         return r.stdout + r.stderr
 
     def peers(self) -> dict:
-        return json.loads((self.home / "peers.json").read_text())
+        # read_json retries while the node is replacing the file, which Windows refuses
+        return read_json(self.home / "peers.json", {})
 
     def stop(self) -> None:
         self.proc.terminate()
