@@ -4,13 +4,14 @@
     python3 tools/crossmodel/crossmodel.py prove     # every direction, with a random code
     python3 tools/crossmodel/crossmodel.py down      # stop the nodes
 
-Add --stub to `up` for a free dry run with no model behind any node.
+Add --stub to `up` for a free dry run with no model behind any node, or --grok-api to answer
+Grok tasks through xAI's API (XAI_API_KEY, XAI_MODEL) when the `grok` CLI isn't installed.
 
 Each node offers one model as `agent.ask`. `prove` sends a random code from every node to
 every other node and asks its model to repeat it. A direction passes only if the code comes
 back AND the receiving node's audit log recorded the task from the sender's pinned key.
 Each answer is also logged on the receiving node (agent-answers.jsonl), with the model name
-and response id xAI returned for Grok.
+and response id xAI returned when --grok-api is used.
 
 The nodes are this machine's own: they bind 127.0.0.1, discovery is off, and they accept
 pairing from each other automatically (--auto-accept), after `up` checks each fingerprint.
@@ -40,12 +41,16 @@ LOGGED = f"{PY} {shlex.quote(str(HERE / 'logged.py'))}"
 AGENTS = {
     "claude": f"{LOGGED} claude -- claude -p --tools '' --strict-mcp-config --no-session-persistence",
     "codex": f"{LOGGED} codex -- codex exec --sandbox read-only --skip-git-repo-check -",
-    "grok": f"{PY} {shlex.quote(str(HERE / 'grok_agent.py'))}",
+    "grok": (
+        f"{LOGGED} grok -- grok --prompt-file /dev/stdin --no-memory --no-subagents --disable-web-search "
+        "--max-turns 1 --sandbox enabled --permission-mode dontAsk --output-format plain --verbatim"
+    ),
 }
+GROK_API = f"{PY} {shlex.quote(str(HERE / 'grok_agent.py'))}"  # with --grok-api: xAI's API, no CLI
 NEEDS = {
     "claude": "the `claude` CLI, signed in",
     "codex": "the `codex` CLI, signed in",
-    "grok": "XAI_API_KEY, XAI_MODEL",
+    "grok": "the `grok` CLI, signed in",
 }
 PROMPT = "This is an AgentMesh connectivity test. Reply with exactly this code and nothing else: {code}"
 
@@ -150,14 +155,26 @@ def homes(root: Path) -> dict[str, Path]:
     return {name: root / name for name in AGENTS}
 
 
-def missing_requirements() -> list[str]:
-    gaps = [
-        f"{cli_name}: `{cli_name}` CLI not found on PATH"
-        for cli_name in ("claude", "codex")
-        if not shutil.which(cli_name)
-    ]
-    gaps += [f"grok: {var} not set" for var in ("XAI_API_KEY", "XAI_MODEL") if not os.environ.get(var)]
+def missing_requirements(grok_api: bool) -> list[str]:
+    clis = ("claude", "codex") if grok_api else ("claude", "codex", "grok")
+    gaps = [f"{name}: `{name}` CLI not found on PATH" for name in clis if not shutil.which(name)]
+    if grok_api:
+        gaps += [f"grok: {var} not set" for var in ("XAI_API_KEY", "XAI_MODEL") if not os.environ.get(var)]
     return gaps
+
+
+def agent_command(name: str, a: argparse.Namespace) -> str:
+    if a.stub:
+        return f"{LOGGED} {name}"
+    if name == "grok" and a.grok_api:
+        return GROK_API
+    return AGENTS[name]
+
+
+def needs(name: str, a: argparse.Namespace) -> str:
+    if a.stub:
+        return "nothing (stub)"
+    return "XAI_API_KEY, XAI_MODEL" if name == "grok" and a.grok_api else NEEDS[name]
 
 
 def pair(nodes: dict[str, Path], cards: dict[str, dict[str, Any]]) -> list[tuple[str, str]]:
@@ -181,20 +198,17 @@ def cmd_up(a: argparse.Namespace) -> None:
     root = Path(a.dir).expanduser()
     nodes = homes(root)
     if not a.stub:
-        for gap in missing_requirements():
+        for gap in missing_requirements(a.grok_api):
             print(f"warning: {gap}; that node's directions will fail", file=sys.stderr)
     for name, home in nodes.items():
         if not (home / "node.json").exists():
-            command = f"{LOGGED} {name}" if a.stub else AGENTS[name]
-            init(home, name, command)
+            init(home, name, agent_command(name, a))
         start(home)
     cards = {name: card(home) for name, home in nodes.items()}
     names = list(nodes)
     pairs = pair(nodes, cards)
     for name in names:
-        print(
-            f"{name:7} {cards[name]['id']}  {cards[name]['url']}  needs: {'nothing (stub)' if a.stub else NEEDS[name]}"
-        )
+        print(f"{name:7} {cards[name]['id']}  {cards[name]['url']}  needs: {needs(name, a)}")
     missing = [(x, y) for x, y in pairs if peer_status(nodes[x], cards[y]["id"]) != "connected"]
     if missing:
         raise SystemExit(f"pairing not finished: {missing}")
@@ -284,6 +298,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     up = sub.add_parser("up", help="create, start and pair the three nodes")
     up.add_argument("--stub", action="store_true", help="no models: each node echoes the prompt (free)")
+    up.add_argument("--grok-api", action="store_true", help="answer Grok tasks via xAI's API, not the grok CLI")
     up.set_defaults(fn=cmd_up)
     prove = sub.add_parser("prove", help="send a random code in every direction")
     prove.add_argument("--wait", type=int, default=240, help="seconds to wait for each answer")

@@ -9,7 +9,7 @@ and get an answer back.
 |---|---|---|
 | `claude` | Claude | `claude -p` with no tools |
 | `codex` | OpenAI (the ChatGPT models) | `codex exec` in its read-only sandbox |
-| `grok` | Grok | [`tools/crossmodel/grok_agent.py`](../tools/crossmodel/grok_agent.py), which sends the prompt to xAI's API |
+| `grok` | Grok | the `grok` CLI, single prompt, no memory, web search or subagents, sandboxed |
 
 The ChatGPT app itself can't join: it only connects to remote servers over the internet, not
 to a node on your machine. OpenAI's Codex CLI is how an OpenAI model joins the mesh.
@@ -20,14 +20,16 @@ to a node on your machine. OpenAI's Codex CLI is how an OpenAI model joins the m
 - **Codex:** the `codex` CLI ([install guide](https://developers.openai.com/codex/cli)), signed
   in with `codex login`. Check that `codex exec --help` lists `--sandbox` and
   `--skip-git-repo-check`, and that `-` reads the prompt from stdin.
-- **Grok:** an API key from the xAI console, and a model name your key can use:
+- **Grok:** the `grok` CLI, signed in. Without it, run `up --grok-api` to have
+  [`grok_agent.py`](../tools/crossmodel/grok_agent.py) call xAI's API instead, with your key
+  and a model name from your xAI console:
 
   ```bash
   export XAI_API_KEY=...        # type it yourself; never paste it into a chat
   export XAI_MODEL=...          # a model name listed in your xAI console
   ```
 
-Set these in the terminal you run `up` from: the nodes inherit that environment.
+Run `up` from a terminal where these work: the nodes inherit its environment.
 
 A full run sends six short prompts (two per model). It costs a few cents of API usage at
 most, on your own accounts.
@@ -48,14 +50,20 @@ accept pairing from each other automatically after `up` checks every fingerprint
 To check the plumbing first without any model or cost, start the nodes with
 `up --stub`: each node then answers by echoing the prompt.
 
-Output from a run with Claude only (Codex not installed, no xAI key):
+Output from a real run on a Mac (Claude Code, codex-cli 0.180.0, grok 2.0.25):
 
 ```text
-FAIL  claude -> codex   failed     0.06s  'RuntimeError: `codex` is not installed or not on PATH where `agentmesh serve` runs'
-FAIL  claude -> grok    failed     0.05s  'RuntimeError: set XAI_API_KEY and XAI_MODEL where `agentmesh serve` runs'
-PASS  codex  -> claude  completed  7.02s  'am-d9f6454e'
-...
+PASS  claude -> codex   completed  5.89s  'am-e99f6040'
+PASS  claude -> grok    completed  6.06s  'am-17350ff2'
+PASS  codex  -> claude  completed  4.15s  'am-6b161f51'
+PASS  codex  -> grok    completed  5.97s  'am-4e9221e9'
+PASS  grok   -> claude  completed  3.55s  'am-4ff36674'
+PASS  grok   -> codex   completed  4.35s  'am-5d85be9d'
+6/6 directions passed
 ```
+
+A node whose CLI is missing fails with a clear message, for example
+``RuntimeError: `codex` is not installed or not on PATH where `agentmesh serve` runs``.
 
 ## What a pass proves
 
@@ -67,9 +75,13 @@ repeat a random code such as `am-3f9a1c2e`. A direction passes only if both hold
    it travelled over the paired, encrypted link and not some other way.
 
 Each receiving node also writes `agent-answers.jsonl`, with each answer. For Grok, that line
-includes the model name and response id that xAI's API returned: evidence from the provider
-itself, not the model's description of itself. Everything lands in `report.json` in the
+includes the model name and response id that xAI's API returned when you use `--grok-api`:
+evidence from the provider itself, not the model's description of itself. Everything lands in `report.json` in the
 nodes' folder.
+
+A model that gets the task but ignores the instruction fails too. In one early run, Grok
+answered "Connectivity test received" instead of the code; passing `--verbatim` to the `grok`
+CLI, so it sends the prompt as given, fixed it.
 
 A pass shows the network carries tasks between the three models. It doesn't measure answer
 quality, and it runs on one machine: across machines, see [REMOTE.md](REMOTE.md).
@@ -90,7 +102,7 @@ each receiving node's `audit.log` and `agent-answers.jsonl` show the tasks arriv
 ## Safety
 
 Each model runs with the least access its CLI allows: Claude with no tools, Codex in its
-read-only sandbox, Grok with no tools at all. They run in the node's own folder, not your
+read-only sandbox, Grok sandboxed, for one turn, without web search, memory or subagents. They run in the node's own folder, not your
 project. Even so, a peer's prompt reaches a real model on your account, so pair only nodes
 you control, as these are. See [INTEGRATIONS.md](INTEGRATIONS.md#the-other-direction-your-agent-as-a-mesh-skill)
 for the general warning about `--agent-command`.
