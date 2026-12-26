@@ -18,7 +18,7 @@ node that (1) makes your local agent available to the people you approve, and
 </p>
 
 It plugs into any agent harness: an **MCP server** (Claude Code, Claude Desktop, Cursor,
-VS Code, Codex, Grok, Windsurf, ...), an **Agent Skill**, and a **Claude Code plugin**. See
+VS Code, Codex, ChatGPT for Mac, Grok, Windsurf, ...), an **Agent Skill**, and a **Claude Code plugin**. See
 [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
 ## Why plug it into your harness
