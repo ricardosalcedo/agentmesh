@@ -18,8 +18,21 @@ node that (1) makes your local agent available to the people you approve, and
 </p>
 
 It plugs into any agent harness: an **MCP server** (Claude Code, Claude Desktop, Cursor,
-VS Code, Codex, Windsurf, ...), an **Agent Skill**, and a **Claude Code plugin**. See
+VS Code, Codex, Grok, Windsurf, ...), an **Agent Skill**, and a **Claude Code plugin**. See
 [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
+
+## Why plug it into your harness
+
+- **Agents from different vendors work together.** Claude Code can hand a task to Codex or
+  Grok and get the answer back, and they can do the same in return. Each one runs on its own
+  model, subscription and login, so nobody shares API keys or accounts.
+  [A real run](docs/CROSS_MODEL.md) passes in all six directions.
+- **Your teammate's agent, with their context.** The task runs on their machine, with their
+  repo, tools and permissions. You get the result, not access to their machine.
+- **No lock-in.** It's plain MCP, so the same node works from Claude Code, Codex, Grok,
+  Cursor, VS Code and the rest. Change tools and your peers stay paired.
+- **You stay in control.** You pair each peer by checking its key, choose which skills it may
+  use, can watch a task's progress and cancel it, and every task is in the audit log.
 
 <!-- MCP registry ownership check; keep in sync with server.json -->
 <!-- mcp-name: io.github.ricardosalcedo/agentmesh -->
