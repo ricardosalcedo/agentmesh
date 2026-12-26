@@ -76,6 +76,16 @@ Desktop, Codex and the ChatGPT app for Mac, Grok and VS Code. It asks before cha
 one and only adds an `agentmesh` entry; `--harness claude-code,vscode` limits it, `--yes`
 agrees to all, `--no-harness` skips this step. `agentmesh down` stops the node.
 
+To keep the node running after you close the terminal, log out or restart, install it as a
+user service (launchd on macOS, systemd on Linux; no root needed):
+
+```bash
+agentmesh service install     # also: agentmesh service status, agentmesh service uninstall
+```
+
+The service restarts the node if it crashes, logs to the same `serve.log`, and `uninstall`
+stops the node and removes the one file it added. Windows isn't supported yet: use `agentmesh up`.
+
 To run it in the foreground instead: `agentmesh init --name alice`, then `agentmesh serve`.
 
 The PyPI package is `agentmesh-node` (the name `agentmesh` belongs to another project); the
@@ -227,9 +237,8 @@ before enabling `agent.ask` or `auto_accept`.
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). Next up: one-command setup (`agentmesh up`), invite-link
-pairing, running as a service, Windows support, then a relay for peers beyond the local
-network.
+See [ROADMAP.md](ROADMAP.md). Next up: a demo of harnesses handing each other work, then a
+relay for peers beyond the local network.
 
 ## Development
 
