@@ -7,7 +7,9 @@ import time
 import pytest
 from helpers import pair
 
-from agentmesh import identity, rotation
+from agentmesh import client, identity, rotation
+from agentmesh.config import PeerStore, read_json
+from agentmesh.identity import node_id
 
 
 def _key(tmp_path, name):
@@ -114,7 +116,7 @@ def test_connected_peers_follow_a_rotation(nodes):
     assert peers[a.id]["status"] == "connected"
     assert _echo(a, b.id) == {"hi": 1}  # a calls b under its new id
     assert _echo(b, a.id) == {"hi": 1}  # b calls a, pinned to the new key
-    assert not json.loads((a.home / "rotation.json").read_text())["pending"]
+    assert not read_json(a.home / "rotation.json", {})["pending"]
 
 
 def test_an_offline_peer_is_told_when_the_node_starts(nodes):
@@ -139,7 +141,7 @@ def test_a_peer_that_calls_first_follows_the_signed_chain(nodes):
     a.stop()
     b.stop()
     a.cli("rotate-key")
-    record = json.loads((a.home / "rotation.json").read_text())
+    record = read_json(a.home / "rotation.json", {})
     (a.home / "rotation.json").write_text(json.dumps({**record, "pending": {}}))  # a won't tell b
     a.start()
     b.start()
@@ -169,3 +171,20 @@ def test_a_replaced_key_without_a_valid_chain_is_still_refused(nodes, tmp_path):
     out = b.cli("ask", "echo", "--peer", old_id, "--input", "{}", check=False)
     assert "key changed" in out
     assert b.peers()[old_id]["fingerprint"] != impostor_fp
+
+
+def test_following_a_rotation_already_applied_by_the_peers_notice(tmp_path, monkeypatch):
+    """The rotated node's notice and our own call can both move the record at once; the
+    call that finds it already moved to the right key must not report a key mismatch."""
+    monkeypatch.setenv("AGENTMESH_HOME", str(tmp_path))
+    old_fp, new_fp = "aa" * 32, "bb" * 32
+    old_id, new_id = node_id(old_fp), node_id(new_fp)
+    PeerStore().put(new_id, {"fingerprint": new_fp, "url": "https://127.0.0.1:1", "status": "connected"})
+    monkeypatch.setattr(client, "_request", lambda *a, **k: ({"chain": ["signed"]}, new_fp))
+    monkeypatch.setattr(client.rotation, "follow", lambda chain, pinned: new_fp)
+    peer = {"id": old_id, "fingerprint": old_fp, "url": "https://127.0.0.1:1"}
+    assert client.follow_rotation(peer) is True
+    assert peer["id"] == new_id and peer["fingerprint"] == new_fp
+
+    PeerStore().put(new_id, {"fingerprint": "cc" * 32})  # moved, but to some other key: refuse
+    assert client.follow_rotation({"id": old_id, "fingerprint": old_fp, "url": "https://127.0.0.1:1"}) is False

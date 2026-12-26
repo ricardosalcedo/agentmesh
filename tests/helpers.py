@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from agentmesh.config import read_json
+
 ROOT = Path(__file__).resolve().parents[1]
 ZERO_FP = "0" * 64
 
@@ -120,7 +122,8 @@ class NodeProc:
         return r.stdout + r.stderr
 
     def peers(self) -> dict:
-        return json.loads((self.home / "peers.json").read_text())
+        # read_json retries while the node is replacing the file, which Windows refuses
+        return read_json(self.home / "peers.json", {})
 
     def stop(self) -> None:
         self.proc.terminate()

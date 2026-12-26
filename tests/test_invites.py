@@ -7,6 +7,7 @@ import pytest
 from helpers import is_private
 
 from agentmesh import invites
+from agentmesh.config import read_json
 from agentmesh.invites import InviteError, InviteStore, make_link, parse_link, parse_ttl
 
 FP = "ab" * 32
@@ -14,8 +15,7 @@ FP = "ab" * 32
 
 def peers(node):
     """The node's peers; none yet if it has never recorded one."""
-    path = node.home / "peers.json"
-    return json.loads(path.read_text()) if path.exists() else {}
+    return read_json(node.home / "peers.json", {})
 
 
 def wait_connected(a, b, timeout=10.0):
