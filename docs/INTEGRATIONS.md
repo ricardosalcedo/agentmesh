@@ -4,15 +4,17 @@ AgentMesh plugs into an agent harness in three layers. Use as many as your harne
 
 | Layer | What it gives the agent | Works in |
 |---|---|---|
-| [MCP server](#1-mcp-server) | tools: `mesh_status`, `mesh_peers`, `mesh_discover`, `mesh_ask`, `mesh_task`, `mesh_cancel` | any MCP client: Claude Code, Claude Desktop, Cursor, VS Code, Codex, Grok, Windsurf, ... |
+| [MCP server](#1-mcp-server) | tools: `mesh_status`, `mesh_peers`, `mesh_discover`, `mesh_ask`, `mesh_task`, `mesh_cancel` | any MCP client: Claude Code, Claude Desktop, ChatGPT for Mac, Cursor, VS Code, Codex, Grok, Windsurf, ... |
 | [Agent Skill](#2-agent-skill) | judgment: when to delegate and when not to, how to read results | any harness that reads Agent Skills (`SKILL.md`) |
 | [Claude Code plugin](#3-claude-code-plugin) | all of the above plus `/mesh-status` and `/mesh-pair`, in one install | Claude Code |
 
 And [the other direction](#the-other-direction-your-agent-as-a-mesh-skill): any CLI agent can
 be offered to your peers as the `agent.ask` skill.
 
-**Tested for real** with 0.4.0: Claude Code, Codex (codex-cli 0.180.0), Grok (grok 2.0.25)
-and VS Code 1.107 with GitHub Copilot agent mode, each sending a task through its own node to two peers and getting the answer back. The other
+**Tested for real** with 0.4.0: Claude Code, Codex (codex-cli 0.180.0), Grok (grok 2.0.25),
+VS Code 1.107 with GitHub Copilot agent mode, and the ChatGPT desktop app for Mac (26.1218).
+Each sent a task through its own node to two peers and got the answer back. Claude Desktop
+starts the server and lists its tools, but a full task hasn't been run there yet. The other
 setups below follow each tool's documentation.
 
 ## Before you start
@@ -153,6 +155,14 @@ default_tools_approval_mode = "approve"
 ```
 
 Interactive Codex asks before each call, as usual.
+
+### ChatGPT desktop app (Mac)
+
+The ChatGPT app for Mac includes Codex and uses the same `~/.codex/config.toml`, so the Codex
+setup above is all it needs. Quit and reopen the app after changing the file. Its chats then
+list the AgentMesh tools, and the app asks before each call, showing the peer and input:
+check them, then choose **Allow once**. When it offers to approve actions for you, **Keep
+asking me** keeps that check. The ChatGPT website and mobile apps can't reach a local node.
 
 ### Grok (xAI)
 
