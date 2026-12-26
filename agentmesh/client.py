@@ -298,9 +298,16 @@ def follow_rotation(peer: Json) -> bool:
 
 
 def request_connection(
-    settings: Settings, peers: PeerStore, url: str, note: str = "", fingerprint: str | None = None
+    settings: Settings,
+    peers: PeerStore,
+    url: str,
+    *,
+    note: str = "",
+    fingerprint: str | None = None,
+    invite: str | None = None,
 ) -> Json:
-    """Ask the node at `url` to pair with us. They must approve (unless auto_accept).
+    """Ask the node at `url` to pair with us. They must approve, unless they auto-accept or
+    `invite` is a valid one-time code from them (see invites.py).
 
     Pass the `fingerprint` the other owner gave you to rule out interception on first
     contact; without it, the key seen now is trusted and pinned (like SSH).
@@ -314,6 +321,7 @@ def request_connection(
     if card["id"] == settings.id:
         raise MeshError("that is this node")
     token_in = new_token()  # what they will present when calling us
+    known_before = peers.get(card["id"]) is not None
     peers.put(
         card["id"],
         {
@@ -327,9 +335,19 @@ def request_connection(
             "allowed": list(settings.default_allowed_skills),
         },
     )
-    connect_body = {"card": agent_card(settings), "token": token_in, "note": note}
-    http("POST", url + "/a2a/connect", connect_body, pin=card["fingerprint"])
-    return peers.get(card["id"]) or {}
+    connect_body: Json = {"card": agent_card(settings), "token": token_in, "note": note}
+    if invite:
+        connect_body["invite"] = invite
+    try:
+        reply = http("POST", url + "/a2a/connect", connect_body, pin=card["fingerprint"])
+    except MeshError:
+        if invite and not known_before:  # refused: keep no half-made pairing behind
+            peers.remove(card["id"])
+        raise
+    record = peers.get(card["id"]) or {}
+    if isinstance(reply, dict) and reply.get("invite_accepted"):
+        record = {**record, "invite_accepted": True}
+    return record
 
 
 def approve(settings: Settings, peers: PeerStore, peer_id: str) -> Json:

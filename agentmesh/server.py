@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from . import PROTOCOL_VERSION, __version__, discovery, identity, rotation, skills
+from . import PROTOCOL_VERSION, __version__, discovery, identity, invites, rotation, skills
 from .client import DONE, MAX_SERVER_WAIT, MeshError, agent_card, approve, push_rotation
 from .config import (
     BLOCKED,
@@ -222,6 +222,12 @@ class Node:
             raise HTTPError(409, "already connected; the owner must remove the old pairing first")
         if len(self.peers.with_status(PENDING)) >= MAX_PENDING:
             raise HTTPError(429, "too many pending requests")
+        invite = self._redeem_invite(body, peer_id, url)  # last, so a refused request never uses a code
+        allowed = list(
+            self.settings.default_allowed_skills
+            if invite is None or invite.get("allowed") is None
+            else invite["allowed"]
+        )
         self.peers.put(
             peer_id,
             {
@@ -233,13 +239,24 @@ class Node:
                 "token_out": token,
                 "note": str(body.get("note", ""))[:500],
                 "requested_at": time.time(),
-                "allowed": list(self.settings.default_allowed_skills),
+                "allowed": allowed,
+                **({"invite": invite["id"]} if invite else {}),
             },
         )
-        self.audit("connect_request", peer=peer_id, url=url)
-        if self.settings.auto_accept:
+        self.audit("connect_request", peer=peer_id, url=url, **({"invite": invite["id"]} if invite else {}))
+        if invite or self.settings.auto_accept:
             threading.Thread(target=self._auto_approve, args=(peer_id,), daemon=True).start()
-        return {"status": PENDING, "id": self.settings.id}
+        return {"status": PENDING, "id": self.settings.id, "invite_accepted": invite is not None}
+
+    def _redeem_invite(self, body: Json, peer_id: str, url: str) -> Json | None:
+        """Use up the one-time invite code in a connect request, if it carries one."""
+        if not body.get("invite"):
+            return None
+        try:
+            return invites.InviteStore().redeem(str(body["invite"]), peer_id)
+        except invites.InviteError as e:
+            self.audit("invite_refused", peer=peer_id, url=url)
+            raise HTTPError(403, str(e)) from None
 
     def _auto_approve(self, peer_id: str) -> None:
         time.sleep(0.2)  # let the requester finish recording its side

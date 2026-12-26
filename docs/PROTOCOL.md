@@ -56,6 +56,13 @@ sequenceDiagram
 
 - `connect` is unauthenticated. A node rejects it with 403 if the id is blocked,
   409 if already connected, 429 if too many requests are pending.
+- **Invites.** A connect body may carry `"invite": "<code>"` from an invite link
+  (`agentmesh://invite?url=<https url>&fp=<fingerprint>&code=<code>`). The requester must pin
+  `fp` when fetching the card and sending the request. After the checks above, the node uses
+  up the code; if it is unknown, used, revoked or expired, the reply is 403 and nothing is
+  recorded. A valid code makes the node approve at once (the usual call back to
+  `/a2a/accept`), with the invite's skills, and the reply carries `"invite_accepted": true`.
+  Older nodes ignore the field and leave the request pending.
 - Tokens must be at least 32 characters (nodes mint 43-character URL-safe random tokens).
 - `card.url` must be an `https` URL with a host; anything else is rejected with 400.
 - `card.fingerprint` is required and `card.id` must be derived from it (400 otherwise). An id

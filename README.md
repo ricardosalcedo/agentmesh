@@ -67,14 +67,39 @@ flowchart LR
 
 ```bash
 pipx install agentmesh-node  # or: uv tool install agentmesh-node; add [llm] for the Claude-powered skills
-agentmesh init --name alice
-agentmesh serve
+agentmesh up --name alice
 ```
+
+`agentmesh up` creates the node, runs it in the background (log in `~/.agentmesh/serve.log`),
+and offers to add the AgentMesh MCP server to each harness it finds: Claude Code, Claude
+Desktop, Codex and the ChatGPT app for Mac, Grok and VS Code. It asks before changing each
+one and only adds an `agentmesh` entry; `--harness claude-code,vscode` limits it, `--yes`
+agrees to all, `--no-harness` skips this step. `agentmesh down` stops the node.
+
+To run it in the foreground instead: `agentmesh init --name alice`, then `agentmesh serve`.
 
 The PyPI package is `agentmesh-node` (the name `agentmesh` belongs to another project); the
 command it installs is `agentmesh`. From a checkout, or before the first PyPI release: `pip install -e .`.
 
-On another machine (or another terminal with `AGENTMESH_HOME=/tmp/bob agentmesh init --port 7778`):
+The quickest way to pair is an invite link. On Alice's machine:
+
+```bash
+agentmesh invite --allow text.stats        # prints an agentmesh://invite?... link
+```
+
+Alice sends the link to Bob privately. On Bob's machine (or another terminal with
+`AGENTMESH_HOME=/tmp/bob agentmesh init --port 7778`):
+
+```bash
+agentmesh connect 'agentmesh://invite?...'
+```
+
+The link carries Alice's key fingerprint, so Bob's node refuses any other key, and a
+one-time code that pairs them without a manual approve. It works once and expires after 15
+minutes by default (`--expires 2h`, at most 7 days). `agentmesh invites` lists unused ones;
+`agentmesh invites --revoke <id>` cancels one.
+
+Without a link, Bob asks to pair and Alice approves:
 
 ```bash
 agentmesh discover                         # nodes on your LAN
@@ -172,12 +197,14 @@ The other direction, letting peers use *your* agent CLI (`claude -p`, `codex exe
 
 | | |
 |---|---|
+| `up [--name N] [--port P] [--harness H] [--yes]` / `down` | set up and start the node in the background, offering to connect your harnesses; stop it |
 | `init` | create/update identity and settings (`--name --port --public-url --auto-accept --agent-command`) |
 | `serve` | run the node |
 | `card` | print your agent card |
 | `fingerprint` | print your key fingerprint, to share with people who will pair with you |
 | `discover` | list nodes announcing on the LAN |
-| `connect <url> [--fingerprint F]` | request pairing; with `--fingerprint`, refuse unless the key matches |
+| `invite [--allow S] [--expires T]` / `invites [--revoke ID]` | make a one-time pairing link; list or cancel unused ones |
+| `connect <url or link> [--fingerprint F]` | request pairing; an invite link pins the key and pairs at once; with `--fingerprint`, refuse unless the key matches |
 | `requests` / `approve` / `reject` | handle incoming requests |
 | `peers` / `remove` / `allow` | manage peers and per-peer skill permissions |
 | `rotate-key` | replace this node's key (node stopped); peers follow it without re-pairing |

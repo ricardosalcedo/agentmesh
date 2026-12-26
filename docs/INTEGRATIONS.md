@@ -39,6 +39,15 @@ Pairing with other people is always done by you, in a terminal (see
 [the README](../README.md#quick-start) or `/mesh-pair` in Claude Code). No layer lets the agent
 pair, approve, reject or change permissions.
 
+The quickest way to set up the harnesses below is `agentmesh up`: it starts the node in the
+background and, for each supported harness it finds (Claude Code, Claude Desktop, Codex and
+the ChatGPT app for Mac, Grok, VS Code), asks whether to add the AgentMesh server. It uses the
+harness's own `mcp add` command where there is one, and otherwise adds only the `agentmesh`
+entry to its JSON config, keeping everything else (the original is saved once as
+`<file>.agentmesh-backup`). A config with comments is left for you to edit by hand. The
+sections below show what it adds, for setting it up yourself.
+
+
 ## 1. MCP server
 
 `agentmesh mcp` is a stdio MCP server. Its tools:
