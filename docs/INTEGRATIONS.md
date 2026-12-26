@@ -247,3 +247,6 @@ In practice:
   `agentmesh allow <peer> echo,text.stats` for most, and add `agent.ask` only for those you trust.
 - **Watch it.** Every task is in `~/.agentmesh/audit.log`. Peers' prompts may also use your
   agent's paid API quota.
+
+To see different models answer each other's tasks (Claude, Codex and Grok on one machine),
+see [CROSS_MODEL.md](CROSS_MODEL.md).

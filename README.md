@@ -93,6 +93,7 @@ can use them with `agentmesh allow <peer> echo,text.stats`.
 | [Architecture](docs/ARCHITECTURE.md) | how nodes, pairing, tasks, routing and discovery work, with diagrams |
 | [Writing skills](docs/SKILLS.md) | offering your own tasks to the mesh |
 | [Peers on other networks](docs/REMOTE.md) | pairing across networks with Tailscale, WireGuard or another VPN |
+| [Claude, Codex and Grok together](docs/CROSS_MODEL.md) | prove three different models send each other tasks over the mesh |
 | [Protocol](docs/PROTOCOL.md) | the wire format, for writing a node in another language |
 | [Security](SECURITY.md) | threat model, protections, safe configuration, reporting issues |
 | [Changelog](CHANGELOG.md) | what changed in each release |
