@@ -192,12 +192,9 @@ before enabling `agent.ask` or `auto_accept`.
 
 ## Roadmap
 
-- Bridge to the Google/Linux Foundation A2A protocol (agent cards are already close in shape)
-- Optional rendezvous server for discovery beyond the LAN, with NAT traversal (until then,
-  see [Peers on other networks](docs/REMOTE.md))
-- Keep unfinished tasks across node restarts
-- Cost reporting for LLM skills, and a global task limit across all peers (per-peer rate
-  limits shipped in 0.3)
+See [ROADMAP.md](ROADMAP.md). Next up: one-command setup (`agentmesh up`), invite-link
+pairing, running as a service, Windows support, then a relay for peers beyond the local
+network.
 
 ## Development
 
