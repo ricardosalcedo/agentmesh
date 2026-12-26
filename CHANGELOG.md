@@ -7,6 +7,9 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
 
 ### Added
 
+- **Harness docs.** A Grok section in `docs/INTEGRATIONS.md` (its sandbox blocks MCP
+  servers), the tool approval `codex exec` needs, and which setups were tested for real. The
+  README has a "Why plug it into your harness" section.
 - **Signed key rotation.** `agentmesh rotate-key` (with the node stopped) replaces the
   node's key. The old key signs a statement naming the new one, and connected peers follow
   it without re-pairing, keeping their tokens and permissions. Peers that were offline are

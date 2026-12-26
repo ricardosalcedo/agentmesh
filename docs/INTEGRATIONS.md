@@ -4,12 +4,16 @@ AgentMesh plugs into an agent harness in three layers. Use as many as your harne
 
 | Layer | What it gives the agent | Works in |
 |---|---|---|
-| [MCP server](#1-mcp-server) | tools: `mesh_status`, `mesh_peers`, `mesh_discover`, `mesh_ask`, `mesh_task`, `mesh_cancel` | any MCP client: Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, ... |
+| [MCP server](#1-mcp-server) | tools: `mesh_status`, `mesh_peers`, `mesh_discover`, `mesh_ask`, `mesh_task`, `mesh_cancel` | any MCP client: Claude Code, Claude Desktop, Cursor, VS Code, Codex, Grok, Windsurf, ... |
 | [Agent Skill](#2-agent-skill) | judgment: when to delegate and when not to, how to read results | any harness that reads Agent Skills (`SKILL.md`) |
 | [Claude Code plugin](#3-claude-code-plugin) | all of the above plus `/mesh-status` and `/mesh-pair`, in one install | Claude Code |
 
 And [the other direction](#the-other-direction-your-agent-as-a-mesh-skill): any CLI agent can
 be offered to your peers as the `agent.ask` skill.
+
+**Tested for real** with 0.4.0: Claude Code, Codex (codex-cli 0.180.0) and Grok (grok 2.0.25),
+each sending a task through its own node to two peers and getting the answer back. The other
+setups below follow each tool's documentation.
 
 ## Before you start
 
@@ -132,6 +136,36 @@ or in `~/.codex/config.toml` (or a trusted project's `.codex/config.toml`):
 command = "uvx"
 args = ["agentmesh-node", "mcp"]
 ```
+
+`codex exec` (non-interactive) cancels any MCP tool call that would need your approval. To use
+the mesh from it, pre-approve only the AgentMesh tools you need:
+
+```toml
+[mcp_servers.agentmesh]
+command = "uvx"
+args = ["agentmesh-node", "mcp"]
+enabled_tools = ["mesh_peers", "mesh_ask", "mesh_task"]
+default_tools_approval_mode = "approve"
+```
+
+Interactive Codex asks before each call, as usual.
+
+### Grok (xAI)
+
+```bash
+grok mcp add agentmesh uvx -- agentmesh-node mcp
+```
+
+Add `-s project` to write it to `./.grok/config.toml` instead of `~/.grok/config.toml`. Grok
+starts a project's servers only in a folder you've trusted.
+
+Two things to know:
+
+- **Grok's sandbox blocks the server.** With `--sandbox enabled`, Grok can't start AgentMesh's
+  MCP server, and its tools stay unavailable. Run without the sandbox, and use
+  `--permission-mode dontAsk` with an `--allow` rule for each AgentMesh tool so nothing else
+  runs unasked.
+- **Tool names** in Grok look like `agentmesh__mesh_ask`.
 
 ### Windsurf
 
