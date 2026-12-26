@@ -11,8 +11,11 @@ and get an answer back.
 | `codex` | OpenAI (the ChatGPT models) | `codex exec` in its read-only sandbox |
 | `grok` | Grok | the `grok` CLI, single prompt, no memory, web search or subagents, sandboxed |
 
-The ChatGPT app itself can't join: it only connects to remote servers over the internet, not
-to a node on your machine. OpenAI's Codex CLI is how an OpenAI model joins the mesh.
+This test uses OpenAI's Codex CLI for the OpenAI side. The ChatGPT desktop app for Mac can
+also use the mesh: it includes Codex and reads the same `~/.codex/config.toml`, so the
+AgentMesh server set up there works in its chats too (see
+[INTEGRATIONS.md](INTEGRATIONS.md#chatgpt-desktop-app)). The ChatGPT website and mobile apps
+can't reach a node on your machine.
 
 ## What you need
 
