@@ -185,8 +185,9 @@ def _alive_windows(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
-def _alive(pid: int) -> bool:
-    if sys.platform == "win32":  # os.kill(pid, 0) means "terminate" on Windows: ask the kernel instead
+def process_alive(pid: int) -> bool:
+    """Whether a process is still running, on every platform (tests use it too)."""
+    if sys.platform == "win32":  # on Windows os.kill(pid, 0) sends Ctrl-C (CTRL_C_EVENT is 0): ask the kernel
         return _alive_windows(pid)
     try:
         os.kill(pid, 0)
@@ -512,7 +513,7 @@ class Swarm:
                 detail=f"running then {status}",
             )
         time.sleep(1.5)  # the node checks for cancellation every 0.5 s, then stops the agent
-        alive = [pid for pid in pids if _alive(pid)]
+        alive = [pid for pid in pids if process_alive(pid)]
         self.record(
             phase="cancel",
             skill="agent.ask",

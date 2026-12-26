@@ -20,6 +20,15 @@ _UNVERIFIED.check_hostname = False
 _UNVERIFIED.verify_mode = ssl.CERT_NONE
 
 
+def process_alive(pid: int) -> bool:
+    """Whether a process still runs. Never os.kill(pid, 0) in a test: on Windows signal 0 is
+    CTRL_C_EVENT, which interrupts the whole console, pytest included."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from swarm import process_alive as alive
+
+    return bool(alive(pid))
+
+
 def is_private(path: Path) -> bool:
     """Owner-only on POSIX. Windows has no permission bits (chmod only sets read-only): files
     there are protected by the user profile's ACLs instead, as SECURITY.md says."""
