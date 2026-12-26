@@ -12,10 +12,9 @@ And [the other direction](#the-other-direction-your-agent-as-a-mesh-skill): any 
 be offered to your peers as the `agent.ask` skill.
 
 **Tested for real** with 0.4.0: Claude Code, Codex (codex-cli 0.180.0), Grok (grok 2.0.25),
-VS Code 1.107 with GitHub Copilot agent mode, and the ChatGPT desktop app for Mac (26.1218).
-Each sent a task through its own node to two peers and got the answer back. Claude Desktop
-starts the server and lists its tools, but a full task hasn't been run there yet. The other
-setups below follow each tool's documentation.
+VS Code 1.107 with GitHub Copilot agent mode, the ChatGPT desktop app for Mac (26.1218) and
+Claude Desktop. Each sent a task through its own node to two peers and got the answer back.
+The other setups below follow each tool's documentation.
 
 ## Before you start
 
@@ -99,6 +98,11 @@ Settings → Developer → Edit Config, or edit the file directly:
 ```
 
 Restart Claude Desktop after saving.
+
+Claude Desktop loads MCP servers only when it starts. Closing the window leaves it running in
+the menu bar, so quit it with ⌘Q (or **Claude → Quit Claude**) and reopen it after editing the
+file. In a chat, check that the server is switched on in the tools menu, and allow each
+AgentMesh call when asked.
 
 ### Cursor
 
