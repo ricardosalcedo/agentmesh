@@ -113,10 +113,16 @@ class NodeProc:
 
 
 def pair(a: NodeProc, b: NodeProc) -> None:
-    """Pair a with b (b must auto-accept) and wait until both sides are connected."""
+    """Pair a with b (b must auto-accept) and wait until both sides are connected.
+
+    a's side turns connected first: b's auto-approve calls a's /a2a/accept and only then
+    records a as connected itself. A test that stops b right after pairing must wait for
+    b's side too, or b is killed in between and keeps a as "pending" for good."""
     a.cli("connect", b.url, "--fingerprint", b.fingerprint)
     for _ in range(50):
-        if a.peers().get(b.id, {}).get("status") == "connected":
+        a_side = a.peers().get(b.id, {}).get("status")
+        b_side = b.peers().get(a.id, {}).get("status")
+        if a_side == b_side == "connected":
             return
         time.sleep(0.1)
     raise AssertionError("pairing did not complete")
