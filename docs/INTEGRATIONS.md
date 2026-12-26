@@ -11,8 +11,8 @@ AgentMesh plugs into an agent harness in three layers. Use as many as your harne
 And [the other direction](#the-other-direction-your-agent-as-a-mesh-skill): any CLI agent can
 be offered to your peers as the `agent.ask` skill.
 
-**Tested for real** with 0.4.0: Claude Code, Codex (codex-cli 0.180.0) and Grok (grok 2.0.25),
-each sending a task through its own node to two peers and getting the answer back. The other
+**Tested for real** with 0.4.0: Claude Code, Codex (codex-cli 0.180.0), Grok (grok 2.0.25)
+and VS Code 1.107 with GitHub Copilot agent mode, each sending a task through its own node to two peers and getting the answer back. The other
 setups below follow each tool's documentation.
 
 ## Before you start
@@ -122,6 +122,10 @@ Note the top-level key is `servers`:
   }
 }
 ```
+
+Copilot needs you signed in to GitHub; without it, chat answers "Language model unavailable".
+It asks before each AgentMesh tool call and shows the peer and input, so you can check them before
+choosing **Allow Once**.
 
 ### Codex (OpenAI)
 
