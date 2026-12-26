@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/logo.svg">
+    <img alt="AgentMesh logo: an M of five connected nodes inside a hexagon" src="docs/images/logo.svg" width="120" height="120">
+  </picture>
+</p>
+
 # AgentMesh
 
 [![CI](https://github.com/ricardosalcedo/agentmesh/actions/workflows/ci.yml/badge.svg)](https://github.com/ricardosalcedo/agentmesh/actions/workflows/ci.yml)
