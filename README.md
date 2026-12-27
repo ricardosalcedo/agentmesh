@@ -142,7 +142,7 @@ falls back to the next one if it fails.
 | `echo` | returns its input; connection test | on |
 | `time.now` | the node's local and UTC time | on |
 | `text.stats` | word/sentence counts, keywords | on |
-| `llm.summarize`, `llm.translate`, `llm.ask` | Claude (`claude-opus-5-5`, override with `AGENTMESH_MODEL`) | on when `anthropic` is installed and credentials are set (`ant auth login` or `ANTHROPIC_API_KEY`) |
+| `llm.summarize`, `llm.translate`, `llm.ask` | Claude (`claude-sonnet-5-6`, override with `AGENTMESH_MODEL`, e.g. `claude-opus-5-6`) | on when `anthropic` is installed and credentials are set (`ant auth login` or `ANTHROPIC_API_KEY`) |
 | `agent.ask` | runs **your local agent** with the prompt on stdin | **off** until `agentmesh init --agent-command "claude -p"` |
 
 LLM and agent skills run on the *serving* node, with the serving node's credentials and

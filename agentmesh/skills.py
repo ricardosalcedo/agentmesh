@@ -174,7 +174,7 @@ def _text_stats(inp: Json) -> Json:
 
 # --- LLM-backed skills (optional: pip install "agentmesh[llm]") -------------
 
-MODEL = os.environ.get("AGENTMESH_MODEL", "claude-opus-5-5")
+MODEL = os.environ.get("AGENTMESH_MODEL", "claude-sonnet-5-6")
 
 
 def _llm_available() -> bool:

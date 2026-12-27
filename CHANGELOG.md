@@ -23,6 +23,13 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
   - a command bar with slash commands: `/approve`, `/reject`, `/remove`, `/allow`, `/invite`, `/revoke`, `/connect`, `/ask` and `/help`;
   - Approve, remove and connect ask first, and a pairing request shows its full key, where it came from, and its note.
 
+### Changed
+
+- **The `llm.*` skills now use Claude Sonnet 5.6 by default**, instead of Claude Opus 5.5, to
+  lower their cost for node owners. Set `AGENTMESH_MODEL` (for example `claude-opus-5-6`) to
+  use another model. Requests stay compatible: the same effort level and server-side
+  fallback, which on Sonnet 5.6 falls back to Sonnet 5.5 or Sonnet 5.
+
 ### Security
 
 - **Text from other machines is printed safely.** Peer names, notes, URLs and skill lists lose
