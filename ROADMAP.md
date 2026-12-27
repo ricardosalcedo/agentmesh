@@ -3,8 +3,9 @@
 **Goal:** any agent can safely hand work to any other agent, across vendors, machines and
 teams, with the human in control.
 
-Where we are (0.4.0): encrypted, key-pinned peer-to-peer tasks; signed key rotation; per-peer
-rate limits; progress and cancel; an audit log. Six harnesses pass end to end: Claude Code,
+Where we are (0.5.0): encrypted, key-pinned peer-to-peer tasks; signed key rotation; per-peer
+rate limits; progress and cancel; an audit log; one-command setup (`agentmesh up`), one-time
+invite links, running as a user service, and Windows in CI. Six harnesses pass end to end: Claude Code,
 Claude Desktop, Codex, the ChatGPT app for Mac, Grok and VS Code with Copilot (see
 [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)).
 
