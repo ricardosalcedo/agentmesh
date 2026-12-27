@@ -205,6 +205,11 @@ The other direction, letting peers use *your* agent CLI (`claude -p`, `codex exe
 
 ## Commands
 
+**For agents and scripts:** add `--json` to any command for one JSON object on stdout, with
+errors as `{"error": {"code", "message", "hint"}}` and a distinct exit code for each kind of
+failure. `agentmesh schema` describes every command, skill and MCP tool. Instructions for AI
+agents are in [AGENTS.md](AGENTS.md), with an [llms.txt](llms.txt) index.
+
 **Terminal app:** `agentmesh tui` opens a full-screen app with tabs for peers, pairing
 requests and invites, plus a command bar (`/help`, `/approve`, `/allow`, `/invite`,
 `/connect`, `/ask` and more). Approving, removing and connecting ask first and show the full
@@ -213,6 +218,8 @@ key. It needs Textual: `pip install "agentmesh-node[tui]"`.
 | | |
 |---|---|
 | `tui` | open the interactive terminal app (needs the `tui` extra) |
+| `status` | this node's identity, whether it runs, peer counts, and hints |
+| `schema` | every command, skill and MCP tool, with their inputs, as JSON |
 | `up [--name N] [--port P] [--harness H] [--yes]` / `down` | set up and start the node in the background, offering to connect your harnesses; stop it |
 | `init` | create/update identity and settings (`--name --port --public-url --auto-accept --agent-command`) |
 | `serve` | run the node |
