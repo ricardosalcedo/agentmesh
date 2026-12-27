@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import socket
 import struct
 import threading
@@ -23,6 +24,9 @@ from .config import Json, home, read_json, write_json
 GROUP = "239.255.77.77"
 PORT = 47777
 INTERVAL = 5.0
+MAX_KEPT = 256  # nodes remembered in discovered.json
+KEEP_FOR = 3600.0  # seconds an announcement is remembered
+_ID = re.compile(r"agent-[0-9a-f]{20}")
 
 
 def _listener() -> socket.socket:
@@ -37,16 +41,27 @@ def _listener() -> socket.socket:
 
 
 def _record(msg: Json, self_id: str) -> None:
-    if msg.get("protocol") != PROTOCOL_VERSION or msg.get("id") == self_id:
+    """Remember one announcement. Anyone who can send UDP here can send one, so ids must look
+    like node ids, and the file keeps at most MAX_KEPT recent nodes."""
+    node = msg.get("id")
+    if (
+        msg.get("protocol") != PROTOCOL_VERSION
+        or node == self_id
+        or not isinstance(node, str)
+        or not _ID.fullmatch(node)
+    ):
         return
     path = home() / "discovered.json"
-    seen = read_json(path, {})
-    seen[msg["id"]] = {
+    now = time.time()
+    seen = {k: v for k, v in read_json(path, {}).items() if now - float(v.get("seen", 0)) < KEEP_FOR}
+    seen[node] = {
         "name": str(msg.get("name"))[:80],
         "url": str(msg.get("url"))[:200],
         "fingerprint": str(msg.get("fingerprint", ""))[:64],
-        "seen": time.time(),
+        "seen": now,
     }
+    if len(seen) > MAX_KEPT:
+        seen = dict(sorted(seen.items(), key=lambda kv: kv[1]["seen"])[-MAX_KEPT:])
     write_json(path, seen)
 
 

@@ -59,11 +59,12 @@ def test_discovery_records_peers_and_ignores_self_and_strangers(tmp_path, monkey
     from agentmesh import PROTOCOL_VERSION, discovery
 
     monkeypatch.setenv("AGENTMESH_HOME", str(tmp_path))
-    ann = {"protocol": PROTOCOL_VERSION, "id": "agent-b", "name": "bob", "url": "https://10.0.0.2:7777"}
-    discovery._record(ann, self_id="agent-a")
-    discovery._record({**ann, "id": "agent-a"}, self_id="agent-a")  # our own announcement
-    discovery._record({**ann, "id": "agent-c", "protocol": "other/1"}, self_id="agent-a")  # wrong protocol
-    assert set(discovery.discovered()) == {"agent-b"}
+    a, b, c = (f"agent-{ch * 20}" for ch in "abc")  # ids have the real form: "agent-" + 20 hex
+    ann = {"protocol": PROTOCOL_VERSION, "id": b, "name": "bob", "url": "https://10.0.0.2:7777"}
+    discovery._record(ann, self_id=a)
+    discovery._record({**ann, "id": a}, self_id=a)  # our own announcement
+    discovery._record({**ann, "id": c, "protocol": "other/1"}, self_id=a)  # wrong protocol
+    assert set(discovery.discovered()) == {b}
     monkeypatch.setattr(time, "time", lambda: 10**12)  # far future: entry has expired
     assert discovery.discovered() == {}
 

@@ -29,7 +29,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import PROTOCOL_VERSION, __version__, discovery, identity, invites, rotation, skills
-from .client import DONE, MAX_SERVER_WAIT, MeshError, agent_card, approve, push_rotation
+from .client import DONE, MAX_SERVER_WAIT, MeshError, agent_card, approve, clean_card, push_rotation
 from .config import (
     BLOCKED,
     CONNECTED,
@@ -45,6 +45,11 @@ from .config import (
 
 MAX_BODY = 1_000_000
 MAX_PENDING = 50
+MAX_PENDING_PER_SOURCE = 10  # pending requests from one IP address
+PENDING_TTL = 24 * 3600  # older unanswered requests no longer count toward the caps
+MAX_CARD_BYTES = 16_000  # an agent card in a connect request, as JSON
+CONNECT_RATE = 60  # connect requests per minute from one IP address (bursts of 30)
+MAX_CONNECTIONS = 128  # connections handled at once; more are closed straight away
 MAX_TASKS_KEPT = 500
 MIN_TOKEN_LEN = 32
 SOCKET_TIMEOUT = 30  # seconds; also bounds slow TLS handshakes (slowloris)
@@ -59,6 +64,27 @@ class HTTPError(Exception):
 
 
 class _TLSServer(ThreadingHTTPServer):
+    def __init__(self, *args: Any, **kwargs: Any):
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        """One thread per connection, but never more than MAX_CONNECTIONS at once."""
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
     def handle_error(self, request: Any, client_address: Any) -> None:
         """Failed handshakes and dropped connections are routine on a network service."""
         if isinstance(sys.exc_info()[1], (ssl.SSLError, ConnectionError, TimeoutError)):
@@ -88,9 +114,9 @@ class PeerLimiter:
     """Per-peer fairness: a token bucket (`rate` tasks per minute, bursts up to `rate / 6`)
     and a cap on tasks queued or running at once. 0 turns either check off."""
 
-    def __init__(self, rate: int, max_in_flight: int):
+    def __init__(self, rate: int, max_in_flight: int, burst: float | None = None):
         self.rate, self.max_in_flight = rate, max_in_flight
-        self.burst = max(1.0, rate / 6)
+        self.burst = burst or max(1.0, rate / 6)
         self.lock = threading.Lock()
         self.tokens: dict[str, tuple[float, float]] = {}  # peer -> (tokens, at)
         self.in_flight: dict[str, int] = {}
@@ -134,6 +160,7 @@ class Node:
         self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="skill")
         self.slow_pool = ThreadPoolExecutor(max_workers=slow_workers, thread_name_prefix="slow-skill")
         self.limiter = PeerLimiter(settings.rate_limit, settings.max_in_flight)
+        self.connect_limiter = PeerLimiter(CONNECT_RATE, 0, burst=CONNECT_RATE / 2)  # keyed by IP
         self.stop_event = threading.Event()
         self.httpd: _TLSServer | None = None
         skills.AGENT_COMMAND[:] = settings.agent_command
@@ -208,8 +235,17 @@ class Node:
 
     # ---- handlers --------------------------------------------------------
 
-    def on_connect(self, body: Json) -> Json:
+    def on_connect(self, body: Json, source: str = "") -> Json:
+        """A pairing request. Anyone can send one, so everything is bounded: requests per
+        minute and pending requests per IP address, pending requests overall (a request with
+        an invite code skips those two, and a bad code is refused), and the card's size."""
+        self._limit_connects(source)
         card = body.get("card") or {}
+        if not isinstance(card, dict):
+            raise HTTPError(400, "card must be an object")
+        if len(json.dumps(card)) > MAX_CARD_BYTES:
+            raise HTTPError(413, f"agent card too large (max {MAX_CARD_BYTES} bytes)")
+        card = clean_card(card)
         peer_id, token = card.get("id"), _require_token(body)
         try:
             url = check_url(str(card.get("url", "")))
@@ -226,8 +262,8 @@ class Node:
             raise HTTPError(403, "blocked")
         if status == CONNECTED:
             raise HTTPError(409, "already connected; the owner must remove the old pairing first")
-        if len(self.peers.with_status(PENDING)) >= MAX_PENDING:
-            raise HTTPError(429, "too many pending requests")
+        if not body.get("invite"):
+            self._check_pending_caps(source)
         invite = self._redeem_invite(body, peer_id, url)  # last, so a refused request never uses a code
         allowed = list(
             self.settings.default_allowed_skills
@@ -245,6 +281,7 @@ class Node:
                 "token_out": token,
                 "note": str(body.get("note", ""))[:500],
                 "requested_at": time.time(),
+                "source": source,
                 "allowed": allowed,
                 **({"invite": invite["id"]} if invite else {}),
             },
@@ -253,6 +290,24 @@ class Node:
         if invite or self.settings.auto_accept:
             threading.Thread(target=self._auto_approve, args=(peer_id,), daemon=True).start()
         return {"status": PENDING, "id": self.settings.id, "invite_accepted": invite is not None}
+
+    def _limit_connects(self, source: str) -> None:
+        if not source:
+            return
+        try:
+            self.connect_limiter.acquire(source)
+        except HTTPError:
+            raise HTTPError(429, "too many connect requests from this address; try again in a minute") from None
+        self.connect_limiter.release(source)  # only the rate counts here, not requests in flight
+
+    def _check_pending_caps(self, source: str) -> None:
+        recent = [
+            p for p in self.peers.with_status(PENDING) if time.time() - float(p.get("requested_at", 0)) < PENDING_TTL
+        ]
+        if len(recent) >= MAX_PENDING:
+            raise HTTPError(429, "too many pending requests")
+        if source and sum(p.get("source") == source for p in recent) >= MAX_PENDING_PER_SOURCE:
+            raise HTTPError(429, "too many pending requests from this address")
 
     def _redeem_invite(self, body: Json, peer_id: str, url: str) -> Json | None:
         """Use up the one-time invite code in a connect request, if it carries one."""
@@ -275,7 +330,7 @@ class Node:
     def on_accept(self, headers: Mapping[str, str], body: Json) -> Json:
         peer = self.authenticate(headers, status=OUTGOING)
         token = _require_token(body)
-        card = body.get("card") or {}
+        card = clean_card(body.get("card") or {})
         if card.get("fingerprint") != peer.get("fingerprint"):
             raise HTTPError(400, "card does not match the key pinned for this peer")
         self.peers.put(peer["id"], {"status": CONNECTED, "token_out": token, "card": card, "connected_at": time.time()})
@@ -458,7 +513,12 @@ class _Handler(BaseHTTPRequestHandler):
         return {k.lower(): v for k, v in self.headers.items()}
 
     def _body(self) -> Json:
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise HTTPError(400, "bad Content-Length") from None
+        if length < 0:  # read(-1) would read until the client hangs up, with no limit
+            raise HTTPError(400, "bad Content-Length")
         if length > MAX_BODY:
             raise HTTPError(413, "body too large")
         try:
@@ -498,7 +558,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         n = self.node
         routes: dict[str, Callable[[], Json]] = {
-            "/a2a/connect": lambda: n.on_connect(self._body()),
+            "/a2a/connect": lambda: n.on_connect(self._body(), str(self.client_address[0])),
             "/a2a/accept": lambda: n.on_accept(self._headers(), self._body()),
             "/a2a/tasks": lambda: n.on_task(self._headers(), self._body()),
             "/a2a/rotate": lambda: n.on_rotate(self._headers(), self._body()),

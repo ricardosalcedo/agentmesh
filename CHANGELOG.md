@@ -3,6 +3,27 @@
 AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier is
 `agentmesh/0.2` for every release below; nodes of these versions work together.
 
+## Unreleased
+
+### Security
+
+Limits on what anyone who can reach a node can make it do, without a token. Found in a
+security review of 0.5.0.
+
+- **A negative `Content-Length` is refused.** Before, `-1` got past the 1 MB body limit and
+  the node read everything the client sent into memory.
+- **Pairing requests are bounded.** At most 60 connect requests per minute and 10 pending
+  requests from one IP address. Pending requests older than a day no longer count toward
+  the limits. A request with an invite code skips the pending limits, so a flood can't block
+  invite pairing; a bad code is still refused.
+- **Agent cards are cut down.** A card over 16 KB is refused. Only the fields AgentMesh uses
+  are kept, each with a size limit, both in connect requests and in cards fetched from peers.
+- **At most 128 connections are handled at once**; more are closed straight away.
+- **The client reads at most 8 MB of a peer's response.**
+- **URLs are limited to 512 characters.**
+- **`discovered.json` stays small:** announcements need a real node id, and only the 256 most
+  recent nodes from the last hour are kept.
+
 ## 0.5.0
 
 Phase 1 of [ROADMAP.md](ROADMAP.md), except the demo: from install to a first shared task in

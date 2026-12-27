@@ -108,7 +108,9 @@ def _request(
         data = None if body is None else json.dumps(body).encode()
         conn.request(method, (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), data, headers)
         resp = conn.getresponse()
-        raw = resp.read()
+        raw = resp.read(MAX_RESPONSE + 1)
+        if len(raw) > MAX_RESPONSE:
+            raise MeshError(f"{url}: response larger than {MAX_RESPONSE} bytes")
         if resp.status >= 400:
             raise MeshError(f"{url}: {resp.status} {_error_detail(raw, resp.reason)}")
         return json.loads(raw or b"null"), observed
@@ -145,6 +147,30 @@ def agent_card(settings: Settings) -> Json:
     }
 
 
+MAX_RESPONSE = 8_000_000  # bytes; a peer's answer is read no further than this
+MAX_SKILLS = 100
+_CARD_FIELDS = {"protocol": 40, "id": 80, "name": 80, "url": 512, "fingerprint": 128}
+
+
+def clean_card(card: Any) -> Json:
+    """Keep only the agent-card fields AgentMesh uses, each cut to a sane size. Cards come
+    from other machines and are stored in peers.json and shown to models and people."""
+    if not isinstance(card, dict):
+        return {}
+    out: Json = {k: str(card[k])[:limit] for k, limit in _CARD_FIELDS.items() if card.get(k) is not None}
+    skills = card.get("skills")
+    out["skills"] = [
+        {
+            "id": s["id"][:100],
+            "description": str(s.get("description", ""))[:500],
+            "input": s["input"] if isinstance(s.get("input"), dict) and len(json.dumps(s["input"])) <= 2000 else {},
+        }
+        for s in (skills if isinstance(skills, list) else [])[:MAX_SKILLS]
+        if isinstance(s, dict) and isinstance(s.get("id"), str)
+    ]
+    return out
+
+
 def fetch_card(url: str, pin: str | None = None, timeout: float = 10) -> Json:
     """Fetch and verify a node's agent card.
 
@@ -159,7 +185,7 @@ def fetch_card(url: str, pin: str | None = None, timeout: float = 10) -> Json:
         raise MeshError(f"{url}: not an agent card")
     if card.get("fingerprint") != observed or card.get("id") != node_id(observed):
         raise MeshError(f"{url}: agent card does not match the node's TLS key")
-    return card
+    return clean_card(card)
 
 
 def peer_call(settings: Settings, peer: Json, method: str, path: str, body: Any = None) -> Any:
