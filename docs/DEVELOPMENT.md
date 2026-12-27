@@ -66,7 +66,7 @@ flowchart LR
 | `codeql.yml` | push, pull request, weekly | GitHub's semantic security analysis of the Python code and the workflows |
 | `dependency-review.yml` | pull requests | fails if a change adds a dependency with a moderate-or-worse known vulnerability |
 | Dependabot | weekly | grouped update PRs for Python packages and GitHub Actions |
-| `ai-review.yml` | pull request opened, reopened or ready; the `ai-review` label | an adversarial review by Claude, following [REVIEW.md](../REVIEW.md), posted as comments; read-only, skips forks, needs an `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` secret |
+| `ai-review.yml` | pull request opened, reopened or ready; the `ai-review` label | an adversarial review by Claude, following [REVIEW.md](../REVIEW.md), posted as comments; read-only, skips forks, needs an `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` secret; skips docs-only changes, needs the label above 800 changed lines, at most 20 reviews a day, one at a time (`.github/ai_review_gate.py`) |
 
 **Windows notes for contributors.** Never probe a process with `os.kill(pid, 0)`: on Windows signal 0
 is `CTRL_C_EVENT` and interrupts the whole console, pytest included; use `process_alive` in
