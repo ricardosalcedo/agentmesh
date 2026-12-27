@@ -89,7 +89,7 @@ jobs:
         env:
           EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, re
           path = os.environ.get("EXECUTION_FILE") or ""
           try:
