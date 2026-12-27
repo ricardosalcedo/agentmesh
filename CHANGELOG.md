@@ -7,6 +7,17 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
 
 ### Added
 
+- **An agent-friendly CLI.**
+  - `--json` on every data command: one JSON object on stdout, never a question. `up --json`
+    adds harnesses only with `--yes`. Peer output never includes tokens.
+  - Errors as `{"error": {"code", "message", "hint"}}`, with an exit code for each kind:
+    2 usage, 3 not found, 4 refused, 5 key mismatch, 6 task failed, 7 task still running.
+    These codes apply without `--json` too; before, every error exited with 1.
+  - `agentmesh schema` describes every command, its arguments, the skills, the MCP tools and
+    the exit codes.
+  - `agentmesh status`, the CLI's version of the `mesh_status` MCP tool.
+  - `AGENTS.md`, with instructions for agents that use AgentMesh or work on it, and an
+    `llms.txt` index.
 - **`agentmesh tui`, an interactive terminal app** (`pip install "agentmesh-node[tui]"`):
   - tabs for peers (with their keys, skills and permissions), pairing requests, and unused invites;
   - a command bar with slash commands: `/approve`, `/reject`, `/remove`, `/allow`, `/invite`, `/revoke`, `/connect`, `/ask` and `/help`;

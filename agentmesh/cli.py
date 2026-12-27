@@ -11,11 +11,13 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from . import __version__, client, daemon, discovery, harnesses, invites, service, skills
+from . import __version__, agentio, client, daemon, discovery, harnesses, invites, service, skills
+from .agentio import emit, peer_json
 from .config import OUTGOING, PENDING, Json, PeerStore, home, load_settings, printable, save_settings
 from .identity import IdentityError, display_fingerprint, fingerprints_match, node_id, normalize_fingerprint
 
 Command = Callable[[argparse.Namespace], None]
+Add = Callable[..., argparse.ArgumentParser]
 
 
 def _print(data: Any) -> None:
@@ -58,6 +60,9 @@ def cmd_init(a: argparse.Namespace) -> None:
     if a.agent_command is not None:
         s.agent_command = shlex.split(a.agent_command)
     save_settings(s)
+    data = {"id": s.id, "name": s.name, "url": s.url, "port": s.port, "fingerprint": display_fingerprint(s.fingerprint)}
+    if emit(a, {**data, "auto_accept": s.auto_accept, "agent_command": s.agent_command}):
+        return
     print(f"node {s.id} ({s.name}) at {s.url}")
     print(f"key fingerprint: {display_fingerprint(s.fingerprint)}")
     print("start it with:  agentmesh serve")
@@ -73,26 +78,39 @@ def _confirm(question: str, assume_yes: bool) -> bool:
     return input(f"{question} [y/N] ").strip().lower() in {"y", "yes"}
 
 
-def _setup_harnesses(a: argparse.Namespace) -> None:
+def _setup_harnesses(a: argparse.Namespace) -> list[Json]:
+    """Offer to add AgentMesh to each harness found. With --json nothing is asked: only
+    --yes adds anything. Returns what happened to each harness."""
+    quiet = bool(getattr(a, "json", False))
+    say: Callable[..., None] = (lambda *_: None) if quiet else print
     wanted = {x.strip() for x in a.harness.split(",")} if a.harness else None
     server = harnesses.server_command()
     found = [h for h in harnesses.all_harnesses() if (wanted is None or h.key in wanted) and h.installed()]
+    results: list[Json] = []
     if not found:
-        print("\nno supported harness found (see docs/INTEGRATIONS.md to add AgentMesh by hand)")
-        return
-    print("\nharnesses on this machine:")
+        say("\nno supported harness found (see docs/INTEGRATIONS.md to add AgentMesh by hand)")
+        return results
+    say("\nharnesses on this machine:")
     for h in found:
+        result: Json = {"harness": h.key, "name": h.name}
+        results.append(result)
         if h.configured():
-            print(f"  {h.name}: already set up")
+            say(f"  {h.name}: already set up")
+            result["result"] = "already_set_up"
             continue
-        if not _confirm(f"  Add AgentMesh to {h.name}? This {h.plan(server)}.", a.yes):
+        question = f"  Add AgentMesh to {h.name}? This {h.plan(server)}."
+        if not (a.yes if quiet else _confirm(question, a.yes)):
+            result.update(result="skipped", plan=h.plan(server), hint="run again with --yes to add it")
             continue
         try:
             h.add(server)
         except harnesses.HarnessError as e:
-            print(f"  {h.name}: not changed: {e}")
+            say(f"  {h.name}: not changed: {e}")
+            result.update(result="failed", error=str(e))
             continue
-        print(f"  {h.name}: added" + (f" ({h.note})" if h.note else ""))
+        say(f"  {h.name}: added" + (f" ({h.note})" if h.note else ""))
+        result.update(result="added", **({"note": h.note} if h.note else {}))
+    return results
 
 
 def cmd_up(a: argparse.Namespace) -> None:
@@ -101,21 +119,29 @@ def cmd_up(a: argparse.Namespace) -> None:
     if a.name or a.port:
         s.name, s.port = a.name or s.name, a.port or s.port
     save_settings(s)
-    print(("created node " if created else "node ") + f"{s.name} ({s.id})")
-    if daemon.is_running(s):
-        print(f"already running at {s.url}")
-    else:
-        pid = daemon.start(s)
-        print(f"running in the background at {s.url} (pid {pid}, log {daemon.log_file()})")
-    print(f"key fingerprint: {display_fingerprint(s.fingerprint)}")
-    if not a.no_harness:
-        _setup_harnesses(a)
+    already = daemon.is_running(s)
+    pid = None if already else daemon.start(s)
+    if not a.json:
+        print(("created node " if created else "node ") + f"{s.name} ({s.id})")
+        if already:
+            print(f"already running at {s.url}")
+        else:
+            print(f"running in the background at {s.url} (pid {pid}, log {daemon.log_file()})")
+        print(f"key fingerprint: {display_fingerprint(s.fingerprint)}")
+    found = [] if a.no_harness else _setup_harnesses(a)
+    data = {"created": created, "id": s.id, "name": s.name, "url": s.url, "already_running": already, "pid": pid}
+    data.update(fingerprint=display_fingerprint(s.fingerprint), log=str(daemon.log_file()), harnesses=found)
+    if emit(a, {**data, "next": "agentmesh invite --json"}):
+        return
     print("\nnext:  agentmesh invite   (a one-time link to pair with someone)")
     print("stop:  agentmesh down")
 
 
-def cmd_down(_: argparse.Namespace) -> None:
-    if daemon.stop(load_settings()):
+def cmd_down(a: argparse.Namespace) -> None:
+    stopped = daemon.stop(load_settings())
+    if emit(a, {"stopped": stopped, "service_installed": service.installed()}):
+        return
+    if stopped:
         print("stopped")
     elif service.installed():
         print("the node runs as a service, which restarts it: agentmesh service uninstall stops it")
@@ -126,22 +152,36 @@ def cmd_down(_: argparse.Namespace) -> None:
 def cmd_service(a: argparse.Namespace) -> None:
     s = load_settings()
     if a.action == "install":
-        if daemon.is_running(s) and daemon.stop(s):
-            print("stopped the background node from agentmesh up; the service runs it from now on")
+        took_over = daemon.is_running(s) and daemon.stop(s)
         m = service.install(s, daemon.is_running)
+        data = {
+            "action": "install",
+            "path": str(m.path),
+            "manager": m.name,
+            "url": s.url,
+            "log": str(daemon.log_file()),
+        }
+        if emit(a, {**data, "took_over_from_up": took_over}):
+            return
+        if took_over:
+            print("stopped the background node from agentmesh up; the service runs it from now on")
         print(f"installed: {m.path}")
         print(f"the node runs at {s.url} and starts again after a reboot or a crash ({m.name})")
         print(f"log: {daemon.log_file()}")
         if m.name == "systemd":
             print("to keep it running while you're logged out: loginctl enable-linger $USER")
     elif a.action == "uninstall":
-        print("stopped the node and removed the service" if service.uninstall() else "no service was installed")
+        removed = service.uninstall()
+        if not emit(a, {"action": "uninstall", "removed": removed}):
+            print("stopped the node and removed the service" if removed else "no service was installed")
     else:
         is_installed, loaded = service.status()
+        running = is_installed and daemon.is_running(s)
+        if emit(a, {"action": "status", "installed": is_installed, "loaded": loaded, "running": running, "url": s.url}):
+            return
         if not is_installed:
             print("not installed (agentmesh service install)")
             return
-        running = daemon.is_running(s)
         print(f"installed: {service.manager().path}")
         print(f"loaded: {'yes' if loaded else 'no'}; node answering: {'yes at ' + s.url if running else 'no'}")
         if not running:
@@ -180,8 +220,11 @@ def cmd_card(_: argparse.Namespace) -> None:
     _print(client.agent_card(load_settings()))
 
 
-def cmd_fingerprint(_: argparse.Namespace) -> None:
-    print(display_fingerprint(load_settings().fingerprint))
+def cmd_fingerprint(a: argparse.Namespace) -> None:
+    fp = load_settings().fingerprint
+    if emit(a, {"fingerprint": display_fingerprint(fp), "hex": fp}):
+        return
+    print(display_fingerprint(fp))
     print(
         "Share this with people who want to pair with you, over a channel you trust\n"
         "(in person, a call, a signed message). They pass it to: agentmesh connect <url> --fingerprint ..."
@@ -191,6 +234,13 @@ def cmd_fingerprint(_: argparse.Namespace) -> None:
 def cmd_discover(a: argparse.Namespace) -> None:
     found = discovery.discovered() if a.cached else discovery.scan(a.seconds, load_settings().id)
     peers = PeerStore().all()
+    nodes = [
+        {"id": pid, "name": info["name"], "url": info["url"], "claimed_fingerprint": info.get("fingerprint", "")}
+        | {"pairing_status": peers.get(pid, {}).get("status"), "verified": False}
+        for pid, info in found.items()
+    ]
+    if emit(a, {"nodes": nodes, "note": "unverified LAN announcements; keys are checked when you connect"}):
+        return
     if not found:
         print("no nodes found on the local network")
     for pid, info in found.items():
@@ -203,22 +253,29 @@ def _normalized(fingerprint: str) -> str:
     try:
         return normalize_fingerprint(fingerprint)
     except IdentityError as e:
-        raise client.MeshError(str(e)) from None
+        raise agentio.UsageError(str(e)) from None
 
 
 def cmd_connect(a: argparse.Namespace) -> None:
     url, fingerprint, code = a.url, a.fingerprint, None
+    if fingerprint:
+        fingerprint = _normalized(fingerprint)
     if invites.is_link(a.url):
         try:
             inv = invites.parse_link(a.url)
         except invites.InviteError as e:
-            raise client.MeshError(str(e)) from None
+            raise agentio.UsageError(str(e)) from None
         if fingerprint and not fingerprints_match(_normalized(fingerprint), inv.fingerprint):
             raise client.MeshError("--fingerprint does not match the key in the invite link")
         url, fingerprint, code = inv.url, inv.fingerprint, inv.code
     p = client.request_connection(
         load_settings(), PeerStore(), url, note=a.note or "", fingerprint=fingerprint, invite=code
     )
+    data = {"id": p["id"], "name": p.get("name"), "url": url, "fingerprint": display_fingerprint(p["fingerprint"])}
+    data.update(invite_accepted=bool(p.get("invite_accepted")), key_verified=bool(fingerprint))
+    data["status"] = "pairing" if p.get("invite_accepted") else "waiting_for_approval"
+    if emit(a, data):
+        return
     if p.get("invite_accepted"):
         print(f"invite accepted by {p['name']} ({p['id']}); pairing completes in a moment")
         print("key verified against the fingerprint in the invite link")
@@ -238,10 +295,15 @@ def cmd_invite(a: argparse.Namespace) -> None:
     try:
         ttl = invites.parse_ttl(a.expires)
     except invites.InviteError as e:
-        raise client.MeshError(str(e)) from None
+        raise agentio.UsageError(str(e)) from None
     allowed = [x.strip() for x in a.allow.split(",") if x.strip()] if a.allow is not None else None
     code, record = invites.InviteStore().create(ttl, allowed, a.note or "")
-    print(invites.make_link(s.url, s.fingerprint, code))
+    link = invites.make_link(s.url, s.fingerprint, code)
+    data = {"link": link, "id": record["id"], "expires_at": record["expires"], "expires_in_seconds": ttl}
+    data.update(allowed=allowed, note=record["note"], url=s.url, lan_only=not s.public_url)
+    if emit(a, {**data, "warning": "single use: whoever uses the link first is paired; send it privately"}):
+        return
+    print(link)
     minutes = round(ttl / 60)
     skills_ = "your default skills" if allowed is None else (", ".join(allowed) or "no skills")
     print(
@@ -256,9 +318,14 @@ def cmd_invite(a: argparse.Namespace) -> None:
 def cmd_invites(a: argparse.Namespace) -> None:
     store = invites.InviteStore()
     if a.revoke:
-        print(f"revoked {a.revoke}" if store.revoke(a.revoke) else f"no unused invite {a.revoke}")
+        revoked = store.revoke(a.revoke)
+        if not emit(a, {"id": a.revoke, "revoked": revoked}):
+            print(f"revoked {a.revoke}" if revoked else f"no unused invite {a.revoke}")
         return
     active = store.active()
+    keys = ("id", "created", "expires", "allowed", "note")
+    if emit(a, {"invites": [{k: inv.get(k) for k in keys} for inv in active]}):
+        return
     if not active:
         print("no unused invites")
     for inv in active:
@@ -270,8 +337,10 @@ def cmd_invites(a: argparse.Namespace) -> None:
         )
 
 
-def cmd_requests(_: argparse.Namespace) -> None:
+def cmd_requests(a: argparse.Namespace) -> None:
     pending = PeerStore().with_status(PENDING)
+    if emit(a, {"requests": [peer_json(p) for p in pending], "note": "approving is the user's decision"}):
+        return
     if not pending:
         print("no pending requests")
     for p in pending:
@@ -280,8 +349,10 @@ def cmd_requests(_: argparse.Namespace) -> None:
         print("\nBefore approving, confirm the key with the owner: names can be faked, keys cannot.")
 
 
-def cmd_peers(_: argparse.Namespace) -> None:
+def cmd_peers(a: argparse.Namespace) -> None:
     peers = PeerStore().all().values()
+    if emit(a, {"peers": [peer_json(p) for p in peers]}):
+        return
     if not peers:
         print("no peers yet: try  agentmesh discover  then  agentmesh connect <url>")
     for p in peers:
@@ -298,6 +369,8 @@ def cmd_tui(_: argparse.Namespace) -> None:
 
 def cmd_approve(a: argparse.Namespace) -> None:
     p = client.approve(load_settings(), PeerStore(), a.peer_id)
+    if emit(a, peer_json(p)):
+        return
     print(f"connected to {p['name']} ({p['id']}), key {display_fingerprint(p['fingerprint'])}")
 
 
@@ -305,11 +378,14 @@ def cmd_reject(a: argparse.Namespace) -> None:
     store = PeerStore()
     _require_peer(store, a.peer_id)
     store.block(a.peer_id)
-    print(f"blocked {a.peer_id}")
+    if not emit(a, {"id": a.peer_id, "status": "blocked"}):
+        print(f"blocked {a.peer_id}")
 
 
 def cmd_remove(a: argparse.Namespace) -> None:
-    print("removed" if PeerStore().remove(a.peer_id) else "unknown peer")
+    removed = PeerStore().remove(a.peer_id)
+    if not emit(a, {"id": a.peer_id, "removed": removed}):
+        print("removed" if removed else "unknown peer")
 
 
 def cmd_allow(a: argparse.Namespace) -> None:
@@ -317,11 +393,19 @@ def cmd_allow(a: argparse.Namespace) -> None:
     _require_peer(store, a.peer_id)
     allowed = [x.strip() for x in a.skills.split(",") if x.strip()]
     store.put(a.peer_id, {"allowed": allowed})
+    if emit(a, {"id": a.peer_id, "allowed": allowed}):
+        return
     print(f"{a.peer_id} may use: {', '.join(allowed) or '(nothing)'}")
 
 
-def cmd_skills(_: argparse.Namespace) -> None:
+def cmd_skills(a: argparse.Namespace) -> None:
     _load_local_skills()
+    local = [{**sk.card(), "enabled": sk.public and sk.available(), "slow": sk.slow} for sk in skills.REGISTRY.values()]
+    network = [
+        {"peer": p["id"], "name": p.get("name"), "skills": peer_json(p)["skills"]} for p in PeerStore().connected()
+    ]
+    if emit(a, {"local": local, "network": network}):
+        return
     for sk in skills.REGISTRY.values():
         flag = "on " if sk.public and sk.available() else "off"
         print(f"[{flag}] {sk.id:<16} {sk.description}")
@@ -361,7 +445,7 @@ def cmd_task(a: argparse.Namespace) -> None:
 def cmd_cancel(a: argparse.Namespace) -> None:
     peer = PeerStore().get(a.peer)
     if not peer:
-        sys.exit(f"unknown peer {a.peer}")
+        raise client.MeshError(f"unknown peer {a.peer}")
     _print(client.cancel_task(load_settings(), peer, a.task_id))
 
 
@@ -402,17 +486,18 @@ def _finish_task(res: dict[str, Any], t0: float) -> None:
             f"still {res['status']}; follow it with: agentmesh task {res.get('peer')} {res.get('id')} --wait 60",
             file=sys.stderr,
         )
+    if res["status"] in {"queued", "running"}:
+        sys.exit(agentio.EXIT_CODES["task_running"])
     if res["status"] != "completed":
-        sys.exit(1)
+        sys.exit(agentio.EXIT_CODES["task_failed"])
 
 
-def cmd_rotate_key(_: argparse.Namespace) -> None:
+def cmd_rotate_key(a: argparse.Namespace) -> None:
     s, peers = load_settings(), PeerStore()
     unfinished = peers.with_status(OUTGOING) + peers.with_status(PENDING)
-    try:
-        result = client.rotate_key(s, peers)
-    except client.MeshError as e:
-        sys.exit(f"error: {e}")
+    result = client.rotate_key(s, peers)
+    if emit(a, {**result, "new_id": node_id(result["new"]), "unfinished": [p["id"] for p in unfinished]}):
+        return
     print(f"old key: {display_fingerprint(result['old'])}")
     print(f"new key: {display_fingerprint(result['new'])}")
     print(f"new id:  {node_id(result['new'])}")
@@ -427,13 +512,31 @@ def cmd_rotate_key(_: argparse.Namespace) -> None:
     print("Start the node again with:  agentmesh serve")
 
 
+def cmd_status(a: argparse.Namespace) -> None:
+    from .mcp import tool_status
+
+    data = tool_status({})
+    if emit(a, data):
+        return
+    print(f"{data['name']} ({data['id']}) at {data['url']}: {'running' if data['running'] else 'not running'}")
+    print(f"key fingerprint: {data['fingerprint']}")
+    print("peers: " + ", ".join(f"{n} {state}" for state, n in data["peers"].items() if n))
+    print(f"local skills: {', '.join(data['local_skills'])}")
+    for hint in data["hints"]:
+        print(f"- {hint}")
+
+
+def cmd_schema(a: argparse.Namespace) -> None:
+    print(json.dumps(agentio.schema(a.parser), indent=2, default=str))
+
+
 def cmd_mcp(_: argparse.Namespace) -> None:
     from .mcp import run
 
     run()
 
 
-def _add_up_commands(add: Callable[[str, Command, str], argparse.ArgumentParser]) -> None:
+def _add_up_commands(add: Add) -> None:
     p = add("up", cmd_up, "set up this node, run it in the background and offer to connect your harnesses")
     p.add_argument("--name")
     p.add_argument("--port", type=int)
@@ -445,7 +548,7 @@ def _add_up_commands(add: Callable[[str, Command, str], argparse.ArgumentParser]
     p.add_argument("action", choices=["install", "uninstall", "status"])
 
 
-def _add_invite_commands(add: Callable[[str, Command, str], argparse.ArgumentParser]) -> None:
+def _add_invite_commands(add: Add) -> None:
     p = add("invite", cmd_invite, "make a one-time link that pairs a peer with you without a manual approve")
     p.add_argument("--expires", default="15m", help="how long the link works: e.g. 15m (default), 2h, 1d; at most 7d")
     p.add_argument("--allow", help="comma-separated skills the new peer may use (default: your default skills)")
@@ -454,14 +557,32 @@ def _add_invite_commands(add: Callable[[str, Command, str], argparse.ArgumentPar
     p.add_argument("--revoke", metavar="INVITE_ID", help="cancel an unused invite")
 
 
+def _add_pairing_commands(add: Add) -> None:
+    p = add("discover", cmd_discover, "find nodes on the local network")
+    p.add_argument("--seconds", type=float, default=6)
+    p.add_argument("--cached", action="store_true", help="show what the running node has heard")
+
+    _add_invite_commands(add)
+
+    p = add("connect", cmd_connect, "ask a node to pair with you, by URL or invite link")
+    p.add_argument("url", help="the node's https URL, or an agentmesh://invite link")
+    p.add_argument("--note", help="message shown to the other owner")
+    p.add_argument("--fingerprint", help="the key fingerprint the other owner gave you; refuses to pair on mismatch")
+
+
 def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="agentmesh", description="Peer-to-peer agent-to-agent task exchange.")
+    ap = agentio.Parser(
+        prog="agentmesh",
+        description="Peer-to-peer agent-to-agent task exchange. Agents: add --json, and see agentmesh schema.",
+    )
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    json_flag = agentio.Parser(add_help=False)
+    json_flag.add_argument("--json", action="store_true", help="print one JSON object (for agents and scripts)")
 
-    def add(name: str, fn: Command, help_: str) -> argparse.ArgumentParser:
-        p = sub.add_parser(name, help=help_)
-        p.set_defaults(fn=fn)
+    def add(name: str, fn: Command, help_: str, *, json_output: bool = True) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, help=help_, parents=[json_flag] if json_output else [])
+        p.set_defaults(fn=fn, json=False)
         return p
 
     _add_up_commands(add)
@@ -476,24 +597,17 @@ def _parser() -> argparse.ArgumentParser:
         help='expose your local agent as the agent.ask skill, e.g. "claude -p" ("" to disable)',
     )
 
-    p = add("serve", cmd_serve, "run the node")
+    add("status", cmd_status, "this node's identity, whether it runs, peer counts and hints")
+    add("schema", cmd_schema, "describe every command, skill and MCP tool as JSON (for agents)")
+    p = add("serve", cmd_serve, "run the node", json_output=False)
     p.add_argument("--port", type=int)
     p.add_argument("--no-discovery", action="store_true")
 
-    add("tui", cmd_tui, "open the interactive terminal app (peers, requests, invites, commands)")
+    add("tui", cmd_tui, "open the interactive terminal app (peers, requests, invites, commands)", json_output=False)
     add("card", cmd_card, "print this node's agent card")
     add("fingerprint", cmd_fingerprint, "print this node's key fingerprint, to share with peers")
 
-    p = add("discover", cmd_discover, "find nodes on the local network")
-    p.add_argument("--seconds", type=float, default=6)
-    p.add_argument("--cached", action="store_true", help="show what the running node has heard")
-
-    _add_invite_commands(add)
-
-    p = add("connect", cmd_connect, "ask a node to pair with you, by URL or invite link")
-    p.add_argument("url", help="the node's https URL, or an agentmesh://invite link")
-    p.add_argument("--note", help="message shown to the other owner")
-    p.add_argument("--fingerprint", help="the key fingerprint the other owner gave you; refuses to pair on mismatch")
+    _add_pairing_commands(add)
 
     add("rotate-key", cmd_rotate_key, "replace this node's key; peers follow it without re-pairing")
     add("requests", cmd_requests, "list pairing requests waiting for you")
@@ -528,16 +642,22 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("peer")
     p.add_argument("task_id")
 
-    add("mcp", cmd_mcp, "run as an MCP server (stdio) so your agent can use the mesh")
+    add("mcp", cmd_mcp, "run as an MCP server (stdio) so your agent can use the mesh", json_output=False)
     return ap
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    a = _parser().parse_args(argv)
+    args = list(sys.argv[1:] if argv is None else argv)
+    agentio.JSON_MODE = "--json" in args
+    parser = _parser()
+    a = parser.parse_args(args)
+    a.parser = parser
     try:
         a.fn(a)
-    except client.MeshError as e:
-        sys.exit(f"error: {e}")
+    except json.JSONDecodeError as e:
+        agentio.fail(agentio.UsageError(f"--input is not valid JSON: {e}"))
+    except (client.MeshError, invites.InviteError, IdentityError) as e:
+        agentio.fail(e)
 
 
 if __name__ == "__main__":
