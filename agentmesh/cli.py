@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from . import __version__, client, daemon, discovery, harnesses, invites, service, skills
-from .config import OUTGOING, PENDING, Json, PeerStore, home, load_settings, save_settings
+from .config import OUTGOING, PENDING, Json, PeerStore, home, load_settings, printable, save_settings
 from .identity import IdentityError, display_fingerprint, fingerprints_match, node_id, normalize_fingerprint
 
 Command = Callable[[argparse.Namespace], None]
@@ -27,10 +27,11 @@ def _fp(fingerprint: str | None) -> str:
 
 
 def _peer_row(p: Json) -> str:
-    offered = ",".join(s["id"] for s in p.get("card", {}).get("skills", []))
+    offered = printable(",".join(s["id"] for s in p.get("card", {}).get("skills", [])), 300)
     verified = " (verified)" if p.get("verified") else ""
     return (
-        f"{p['id']:<27} {p.get('status', ''):<10} {p.get('name', '')[:20]:<20} {p.get('url', '')}  [{offered}]\n"
+        f"{p['id']:<27} {p.get('status', ''):<10} {printable(p.get('name', ''), 20):<20} "
+        f"{printable(p.get('url', ''), 120)}  [{offered}]\n"
         f"    key: {_fp(p.get('fingerprint'))}{verified}"
     )
 
@@ -274,7 +275,7 @@ def cmd_requests(_: argparse.Namespace) -> None:
     if not pending:
         print("no pending requests")
     for p in pending:
-        print(_peer_row(p) + (f"\n    note: {p['note']}" if p.get("note") else ""))
+        print(_peer_row(p) + (f"\n    note: {printable(p['note'], 500)}" if p.get("note") else ""))
     if pending:
         print("\nBefore approving, confirm the key with the owner: names can be faked, keys cannot.")
 
@@ -285,6 +286,14 @@ def cmd_peers(_: argparse.Namespace) -> None:
         print("no peers yet: try  agentmesh discover  then  agentmesh connect <url>")
     for p in peers:
         print(_peer_row(p) + f"    allowed: {','.join(p.get('allowed', ['*']))}")
+
+
+def cmd_tui(_: argparse.Namespace) -> None:
+    try:
+        from . import tui
+    except ImportError:
+        raise client.MeshError('the terminal app needs Textual: pip install "agentmesh-node[tui]"') from None
+    tui.run()
 
 
 def cmd_approve(a: argparse.Namespace) -> None:
@@ -471,6 +480,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int)
     p.add_argument("--no-discovery", action="store_true")
 
+    add("tui", cmd_tui, "open the interactive terminal app (peers, requests, invites, commands)")
     add("card", cmd_card, "print this node's agent card")
     add("fingerprint", cmd_fingerprint, "print this node's key fingerprint, to share with peers")
 

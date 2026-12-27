@@ -205,8 +205,14 @@ The other direction, letting peers use *your* agent CLI (`claude -p`, `codex exe
 
 ## Commands
 
+**Terminal app:** `agentmesh tui` opens a full-screen app with tabs for peers, pairing
+requests and invites, plus a command bar (`/help`, `/approve`, `/allow`, `/invite`,
+`/connect`, `/ask` and more). Approving, removing and connecting ask first and show the full
+key. It needs Textual: `pip install "agentmesh-node[tui]"`.
+
 | | |
 |---|---|
+| `tui` | open the interactive terminal app (needs the `tui` extra) |
 | `up [--name N] [--port P] [--harness H] [--yes]` / `down` | set up and start the node in the background, offering to connect your harnesses; stop it |
 | `init` | create/update identity and settings (`--name --port --public-url --auto-accept --agent-command`) |
 | `serve` | run the node |
