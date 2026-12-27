@@ -72,7 +72,16 @@ jobs:
           MAX_LINES: "800"
           DAILY_CAP: "20"
           WAIT_SECONDS: "1200"
-        run: python3 -I .github/ai_review_gate.py
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        # The gate limits this pull request, so run the base branch's copy, never the PR's.
+        run: |
+          gate="$RUNNER_TEMP/ai_review_gate.py"
+          if ! git show "origin/${BASE_REF}:.github/ai_review_gate.py" > "$gate" 2>/dev/null; then
+            echo "::notice::AI review skipped: the review gate is not on ${BASE_REF} yet"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -I "$gate"
 
       - name: Review
         id: review

@@ -6,11 +6,13 @@ Run by .github/workflows/ai-review.yml before the review. It writes `run=true` o
 Rules, in order:
 1. Docs only: a pull request that changes only documentation or images is not reviewed.
 2. Size: a pull request with more than MAX_LINES changed lines (outside docs) is reviewed
-   only when someone adds the review label; the job says so in one comment.
+   only when someone adds the review label; the job says so in one comment. A change to
+   security-sensitive code is always reviewed, so padding can't hide it.
 3. Daily cap: at most DAILY_CAP reviews start per UTC day, counting every review that ran.
 4. One at a time: if another review is running, wait for it (up to WAIT_SECONDS).
 
-Adding the label skips rules 1 and 2, never 3. Standard library only.
+Adding the label skips rules 1 and 2, never 3. Standard library only. The workflow runs
+this file as it is on the base branch, never the pull request's copy.
 """
 
 from __future__ import annotations
@@ -25,9 +27,36 @@ from datetime import datetime, timezone
 
 API = "https://api.github.com"
 MARKER = "<!-- ai-review-size-notice -->"
-DOC_PATTERNS = ("*.md", "docs/*", "*.png", "*.svg", "*.gif", "*.jpg", "*.jpeg", "LICENSE", "llms.txt")
-# Instructions that reviewers or agents follow: always reviewed, even though they are Markdown.
-ALWAYS_REVIEW = ("REVIEW.md", "SECURITY.md", "AGENTS.md", "plugins/*", "skills/*", ".claude-plugin/*")
+DOC_EXTENSIONS = (".md", ".png", ".svg", ".gif", ".jpg", ".jpeg")
+DOC_NAMES = ("LICENSE", "llms.txt")
+# Instructions that reviewers or agents follow, and CI itself: never treated as docs.
+ALWAYS_REVIEW = (
+    "REVIEW.md",
+    "SECURITY.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "*/CLAUDE.md",
+    ".claude/*",
+    "plugins/*",
+    "skills/*",
+    ".claude-plugin/*",
+    ".github/*",
+)
+# Security-sensitive code (see REVIEW.md): a change here is reviewed whatever its size.
+SENSITIVE = (
+    "agentmesh/server.py",
+    "agentmesh/client.py",
+    "agentmesh/identity.py",
+    "agentmesh/invites.py",
+    "agentmesh/rotation.py",
+    "agentmesh/discovery.py",
+    "agentmesh/mcp.py",
+    ".github/*",
+)
+
+
+def matches(path: str, patterns: tuple[str, ...]) -> bool:
+    return any(fnmatch.fnmatchcase(path, p) for p in patterns)
 
 
 def env(name: str, default: str = "") -> str:
@@ -45,9 +74,9 @@ def api(path: str, method: str = "GET", body: dict | None = None):
 
 
 def is_doc(path: str) -> bool:
-    if any(fnmatch.fnmatch(path, p) for p in ALWAYS_REVIEW):
+    if matches(path, ALWAYS_REVIEW):
         return False
-    return any(fnmatch.fnmatch(path, p) for p in DOC_PATTERNS)
+    return path.lower().endswith(DOC_EXTENSIONS) or path in DOC_NAMES
 
 
 def changed_files(repo: str, pr: str) -> list[dict]:
@@ -111,7 +140,8 @@ def decide() -> tuple[bool, str]:
         if not code:
             return False, "only docs or images changed"
         lines = sum(f.get("additions", 0) + f.get("deletions", 0) for f in code)
-        if lines > limit:
+        sensitive = any(matches(f["filename"], SENSITIVE) for f in code)
+        if lines > limit and not sensitive:
             size_notice(repo, pr, lines, limit, label)
             return False, f"{lines} changed lines is over the automatic limit of {limit}; add the {label} label"
 
