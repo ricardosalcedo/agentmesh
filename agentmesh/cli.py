@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from . import __version__, client, daemon, discovery, harnesses, invites, skills
+from . import __version__, client, daemon, discovery, harnesses, invites, service, skills
 from .config import OUTGOING, PENDING, Json, PeerStore, home, load_settings, save_settings
 from .identity import IdentityError, display_fingerprint, fingerprints_match, node_id, normalize_fingerprint
 
@@ -114,7 +114,37 @@ def cmd_up(a: argparse.Namespace) -> None:
 
 
 def cmd_down(_: argparse.Namespace) -> None:
-    print("stopped" if daemon.stop(load_settings()) else "no background node was running (agentmesh up starts one)")
+    if daemon.stop(load_settings()):
+        print("stopped")
+    elif service.installed():
+        print("the node runs as a service, which restarts it: agentmesh service uninstall stops it")
+    else:
+        print("no background node was running (agentmesh up starts one)")
+
+
+def cmd_service(a: argparse.Namespace) -> None:
+    s = load_settings()
+    if a.action == "install":
+        if daemon.is_running(s) and daemon.stop(s):
+            print("stopped the background node from agentmesh up; the service runs it from now on")
+        m = service.install(s, daemon.is_running)
+        print(f"installed: {m.path}")
+        print(f"the node runs at {s.url} and starts again after a reboot or a crash ({m.name})")
+        print(f"log: {daemon.log_file()}")
+        if m.name == "systemd":
+            print("to keep it running while you're logged out: loginctl enable-linger $USER")
+    elif a.action == "uninstall":
+        print("stopped the node and removed the service" if service.uninstall() else "no service was installed")
+    else:
+        is_installed, loaded = service.status()
+        if not is_installed:
+            print("not installed (agentmesh service install)")
+            return
+        running = daemon.is_running(s)
+        print(f"installed: {service.manager().path}")
+        print(f"loaded: {'yes' if loaded else 'no'}; node answering: {'yes at ' + s.url if running else 'no'}")
+        if not running:
+            print(f"log: {daemon.log_file()}")
 
 
 def cmd_serve(a: argparse.Namespace) -> None:
@@ -402,6 +432,8 @@ def _add_up_commands(add: Callable[[str, Command, str], argparse.ArgumentParser]
     p.add_argument("--no-harness", action="store_true", help="don't look for harnesses")
     p.add_argument("--harness", help="only these, comma-separated: claude-code, claude-desktop, codex, grok, vscode")
     add("down", cmd_down, "stop the node that agentmesh up started")
+    p = add("service", cmd_service, "run the node as a user service that survives reboots (macOS, Linux)")
+    p.add_argument("action", choices=["install", "uninstall", "status"])
 
 
 def _add_invite_commands(add: Callable[[str, Command, str], argparse.ArgumentParser]) -> None:

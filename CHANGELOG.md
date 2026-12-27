@@ -7,6 +7,11 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
 
 ### Added
 
+- **`agentmesh service install / uninstall / status`.** Runs the node as a user service, so it
+  survives closed terminals, logouts and reboots: a launchd agent on macOS, a systemd user unit
+  on Linux, no root needed. It restarts the node after a crash but not after a clean stop, logs
+  to `serve.log`, and `uninstall` removes only the file it added. Installing it hands over from a
+  node that `agentmesh up` started. Not yet on Windows (#23).
 - **Windows in CI.** The test suite, including the 6-node swarm, runs on Windows. A node whose
   port is taken now says so plainly instead of crashing with a Windows socket error; reading
   and saving `peers.json` and the other JSON files retries briefly when another process has
