@@ -98,7 +98,19 @@ def stop(settings: Settings, timeout: float = 10.0) -> bool:
     with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
         os.kill(pid, signal.SIGTERM)
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and is_running(settings):
-        time.sleep(0.2)
+    while time.monotonic() < deadline and (is_running(settings) or _exists(pid)):
+        time.sleep(0.1)  # the port closes before the process has finished shutting down
     _pid_file().unlink(missing_ok=True)
+    return True
+
+
+def _exists(pid: int) -> bool:
+    if os.name == "nt":  # pragma: no cover - os.kill(pid, 0) would send Ctrl-C there
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
     return True
