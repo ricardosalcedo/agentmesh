@@ -112,6 +112,6 @@ llm_skill(
 )
 ```
 
-They use `claude-opus-5-5` by default (override with `AGENTMESH_MODEL`) and need
+They use `claude-sonnet-5-6` by default (override with `AGENTMESH_MODEL`, for example `claude-opus-5-6` for harder tasks) and need
 `pip install "agentmesh-node[llm]"` plus credentials (`ant auth login` or `ANTHROPIC_API_KEY`)
 on the serving node.
