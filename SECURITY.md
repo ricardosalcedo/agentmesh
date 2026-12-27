@@ -134,6 +134,11 @@ Every pull request runs (see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)):
 - **pip-audit** (known vulnerabilities in installed dependencies)
 - **Dependency review** (blocks pull requests that add vulnerable dependencies)
 - **Dependabot** (weekly updates for Python packages and pinned GitHub Actions)
+- **An adversarial AI review** by Claude, following [REVIEW.md](REVIEW.md): it reviews each change
+  as an attacker would and posts its findings as comments. It runs when a pull request is opened or
+  marked ready, and again when the `ai-review` label is added. It can only read code and comment,
+  never approves, and skips pull requests from forks. It runs once the repository has an
+  `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` secret.
 - Regression tests for the protections above: interception (key change at a paired address), wrong
   fingerprint on first contact, spoofed ids, plain HTTP and TLS 1.2 refused, bad tokens, unsafe URLs,
   revocation, permissions, private key file mode
