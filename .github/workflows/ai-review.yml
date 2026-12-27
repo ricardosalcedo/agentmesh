@@ -54,6 +54,7 @@ jobs:
           persist-credentials: false
 
       - name: Review
+        id: review
         if: steps.auth.outputs.ready == 'true'
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
@@ -80,3 +81,24 @@ jobs:
             --max-turns 40
             --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git show:*),Bash(git log:*),mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
             --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch"
+
+      # The action hides why a run failed (anthropics/claude-code-action#880). Print only the
+      # API error status and the result line, never the conversation.
+      - name: Explain a failed review
+        if: failure() && steps.review.outcome == 'failure'
+        env:
+          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          path = os.environ.get("EXECUTION_FILE") or ""
+          try:
+              events = json.load(open(path))
+          except (OSError, ValueError):
+              print("::warning::no execution file to explain the failure"); raise SystemExit
+          events = events if isinstance(events, list) else [events]
+          statuses = sorted({str(e.get("error_status")) for e in events if isinstance(e, dict) and e.get("error_status")})
+          result = next((e for e in reversed(events) if isinstance(e, dict) and e.get("type") == "result"), {})
+          text = re.sub(r"[^\x20-\x7e]", " ", str(result.get("result", "")))[:300]
+          print(f"::error::AI review failed: api_error_status={result.get('api_error_status')} retries={statuses or 'none'} result={text!r}")
+          PY
