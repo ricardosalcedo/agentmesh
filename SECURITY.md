@@ -57,6 +57,12 @@ flowchart LR
 - **Input validation.** Request bodies are capped at 1 MB and must be JSON objects. Peer URLs must be `https` with a host (`file://`, `http://` and similar are rejected, so a peer can't make your node read local files or downgrade to plaintext).
 - **Slow-client protection.** TLS handshakes run on each connection's own thread with a 30-second timeout, so a slow or hostile client cannot stall the node.
 - **No error leakage.** Unexpected errors return a generic 500 without a traceback.
+- **Bounded input from strangers.** No token is needed to send a pairing request or a LAN announcement, so both are limited:
+  - request bodies are at most 1 MB;
+  - at most 128 connections are handled at once;
+  - each IP address may send 60 connect requests per minute and have 10 pending requests (50 in all; a request with an invite code skips these two limits);
+  - agent cards are at most 16 KB, cut down to the fields AgentMesh uses;
+  - discovery keeps the 256 most recent nodes.
 - **Bounded work.** Skills run on fixed-size worker pools (slow skills such as `agent.ask` and `llm.*` on their own, smaller pool); task history is capped. Each peer is rate-limited (`rate_limit` tasks per minute) and may have at most `max_in_flight` tasks queued or running; over the limit it gets HTTP 429 and its agent fails over to another peer.
 - **Audit log.** Every pairing request, approval and task is appended to `~/.agentmesh/audit.log`.
 - **File permissions.** The private key (`node.key`), `peers.json`, `node.json` and `invites.json` are written owner-only (mode 600); JSON files are written atomically. Windows has no such mode bits: there the files rely on the access rules of your user folder (`%USERPROFILE%\.agentmesh` is readable only by you and administrators by default), so keep `AGENTMESH_HOME` inside your user folder.
@@ -86,7 +92,7 @@ sequenceDiagram
     Note over A: fingerprint matches: pin it,<br/>send pairing request
 ```
 
-### Known limitations (0.4)
+### Known limitations (0.5)
 
 - **Invite links are bearer secrets until used.** Anyone who gets an unused link first is
   paired with the skills it allows. Send it privately, keep `--expires` short, limit

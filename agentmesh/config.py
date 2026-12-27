@@ -31,12 +31,17 @@ CONNECTED = "connected"
 BLOCKED = "blocked"
 
 
+MAX_URL = 512
+
+
 class InvalidURLError(ValueError):
     pass
 
 
 def check_url(url: str) -> str:
     """Accept only https URLs with a host. Peer URLs come from untrusted input."""
+    if len(url) > MAX_URL:
+        raise InvalidURLError(f"URL longer than {MAX_URL} characters")
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
         raise InvalidURLError(f"not an https URL: {url!r} (nodes only speak TLS)")
