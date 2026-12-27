@@ -5,7 +5,19 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
 
 ## Unreleased
 
+### Added
+
+- **`agentmesh tui`, an interactive terminal app** (`pip install "agentmesh-node[tui]"`):
+  - tabs for peers (with their keys, skills and permissions), pairing requests, and unused invites;
+  - a command bar with slash commands: `/approve`, `/reject`, `/remove`, `/allow`, `/invite`, `/revoke`, `/connect`, `/ask` and `/help`;
+  - Approve, remove and connect ask first, and a pairing request shows its full key, where it came from, and its note.
+
 ### Security
+
+- **Text from other machines is printed safely.** Peer names, notes, URLs and skill lists lose
+  their control characters before the CLI or the terminal app shows them, so a request can't
+  use terminal escape codes to fake what you see. The terminal app also never treats peer text
+  as markup.
 
 Limits on what anyone who can reach a node can make it do, without a token. Found in a
 security review of 0.5.0.

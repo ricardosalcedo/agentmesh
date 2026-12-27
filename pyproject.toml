@@ -26,7 +26,9 @@ Issues = "https://github.com/ricardosalcedo/agentmesh/issues"
 
 [project.optional-dependencies]
 llm = ["anthropic"]
+tui = ["textual>=1.0"]
 dev = [
+    "textual>=1.0",  # the terminal app is tested in CI
     "pytest>=8",
     "pytest-cov>=5",
     "ruff>=0.6",

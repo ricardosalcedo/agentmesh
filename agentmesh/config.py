@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import secrets
 import socket
 import sys
@@ -46,6 +47,18 @@ def check_url(url: str) -> str:
     if parts.scheme != "https" or not parts.hostname:
         raise InvalidURLError(f"not an https URL: {url!r} (nodes only speak TLS)")
     return url.rstrip("/")
+
+
+# C0/C1 control characters, plus the Unicode marks that reorder or hide text.
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+_CONTROL_BUT_LINES = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def printable(text: Any, limit: int = 200, *, lines: bool = False) -> str:
+    """Text from another machine, safe to print: control characters (terminal escape codes,
+    text-reordering marks) become "?", and it is cut to `limit` characters. With `lines`,
+    newlines and tabs are kept."""
+    return (_CONTROL_BUT_LINES if lines else _CONTROL).sub("?", str(text))[:limit]
 
 
 def home() -> Path:
