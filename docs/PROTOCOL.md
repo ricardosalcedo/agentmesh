@@ -89,7 +89,13 @@ The server holds the request up to `wait` seconds (max 25), then returns the tas
 ```
 
 `status` is one of `queued`, `running`, `completed`, `failed` (with `error`) or `cancelled`
-(with `error`). A peer can only see and cancel its own tasks.
+(with `error`). A failed or cancelled task also carries `error_code`, a lower_snake_case word
+of at most 40 characters: `bad_input`, `skill_failed`, `cancelled`, or a code the skill chose.
+A peer can only see and cancel its own tasks.
+
+The server checks `input` against the skill's declared fields (`input` in its agent card)
+before it runs anything. Input that doesn't fit gets a task that has already failed, with
+`error_code` `bad_input` and an `error` naming what is wrong.
 
 `GET /a2a/tasks/<id>` returns the task. Long tasks also carry `progress`, the skill's latest
 status line (at most 200 characters), and `progress_seq`, which goes up by one with each new
@@ -113,6 +119,11 @@ AgentMesh 0.4, without changing the protocol identifier: an older node ignores t
 parameters and answers at once, and has no cancel endpoint (404 `not found`). A caller
 detects an older peer by the missing `progress_seq` field, polls it at a modest pace, and
 reports that it can't cancel.
+
+`error_code` and the input check came after AgentMesh 0.5, also without changing the
+protocol identifier. An older node sends no `error_code`; callers treat a failed task without
+one as `skill_failed` and a cancelled one as `cancelled`. Callers check the code against the
+format above, since it comes from another machine.
 
 | Code | Meaning |
 |---|---|

@@ -53,7 +53,7 @@ MAX_CONNECTIONS = 128  # connections handled at once; more are closed straight a
 MAX_TASKS_KEPT = 500
 MIN_TOKEN_LEN = 32
 SOCKET_TIMEOUT = 30  # seconds; also bounds slow TLS handshakes (slowloris)
-TASK_FIELDS = ("id", "skill", "status", "result", "error", "progress", "progress_seq")
+TASK_FIELDS = ("id", "skill", "status", "result", "error", "error_code", "progress", "progress_seq")
 MAX_PROGRESS = 200  # characters of a progress line sent to the caller
 
 
@@ -384,6 +384,10 @@ class Node:
         self.limiter.acquire(peer["id"])
         task: Json = {"id": uuid.uuid4().hex, "skill": sk.id, "status": "queued", "peer": peer["id"]}
         task.update(created=time.time(), progress_seq=0, cancel=threading.Event())
+        problems = skills.check_input(sk.input_schema, payload)
+        if problems:  # fail before anything runs, and say what to fix
+            self.limiter.release(peer["id"])
+            return self._reject(task, sk, problems)
         self._store_task(task)
         self.audit("task", peer=peer["id"], skill=sk.id, task=task["id"])
         control = _TaskControl(self, task)
@@ -395,12 +399,22 @@ class Node:
                         outcome: Json = {"result": skills.run_with(control, sk.handler, payload), "status": "completed"}
                     except Exception as e:  # a skill's failure is reported to the caller, not raised
                         outcome = {"error": f"{type(e).__name__}: {e}", "status": "failed"}
+                        outcome["error_code"] = skills.error_code(e)
                     self._finish(task, outcome)
             finally:
                 self.limiter.release(peer["id"])
 
         task["future"] = (self.slow_pool if sk.slow else self.pool).submit(run)
         return self._wait(task, _seconds(body.get("wait")), after=None)
+
+    def _reject(self, task: Json, sk: skills.Skill, problems: list[str]) -> Json:
+        """A task whose input doesn't fit the skill's declared fields: failed at once, never run."""
+        task.update(status="failed", error_code=skills.BAD_INPUT, finished=time.time())
+        takes = skills.describe_fields(sk.input_schema)
+        task["error"] = f"bad input for {sk.id}: {'; '.join(problems)}. It takes: {takes}"
+        self._store_task(task)
+        self.audit("task_rejected", peer=task["peer"], skill=sk.id, task=task["id"])
+        return _public(task)
 
     def on_task_get(self, headers: Mapping[str, str], task_id: str, query: Mapping[str, str]) -> Json:
         task = self._own_task(headers, task_id)
@@ -416,6 +430,7 @@ class Node:
         with self.task_changed:  # atomic with _start(): the task is either running or never will be
             task["cancel"].set()
             task.update(status="cancelled", error="cancelled by the caller", finished=time.time())
+            task["error_code"] = skills.CANCELLED
             self.task_changed.notify_all()
         if task["future"].cancel():  # never started: run() won't run, so free its slot here
             self.limiter.release(task["peer"])

@@ -63,6 +63,109 @@ class Skill:
 REGISTRY: dict[str, Skill] = {}
 
 
+# --- input checks and error codes ---------------------------------------------
+
+ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+BAD_INPUT, SKILL_FAILED, CANCELLED = "bad_input", "skill_failed", "cancelled"
+
+# The types a skill can declare for an input field, and how JSON values map to them
+# (bool before int: True is an int in Python).
+_TYPES = frozenset({"string", "number", "integer", "boolean", "object", "array"})
+_JSON_TYPES: tuple[tuple[type, str], ...] = (
+    (bool, "boolean"),
+    (int, "integer"),
+    (float, "number"),
+    (str, "string"),
+    (dict, "object"),
+    (list, "array"),
+)
+
+
+class SkillError(Exception):
+    """Raise from a skill to fail its task with a stable code the caller can act on,
+    e.g. ``raise SkillError("not_found", "no such file")``. Other exceptions fail the task
+    with ``skill_failed``."""
+
+    def __init__(self, code: str, message: str):
+        if not ERROR_CODE.fullmatch(code):
+            raise ValueError(f"error code must be lower_snake_case, at most 40 characters: {code!r}")
+        super().__init__(message)
+        self.code = code
+
+
+def error_code(error: BaseException) -> str:
+    """The code a failed task reports for `error`."""
+    return error.code if isinstance(error, SkillError) else SKILL_FAILED
+
+
+def task_error_code(task: Json) -> str | None:
+    """A task's error code, checked: it may come from another machine. A peer older than
+    error codes sends none, so a failed or cancelled task gets the generic one."""
+    code = task.get("error_code")
+    if isinstance(code, str) and ERROR_CODE.fullmatch(code):
+        return code
+    return {"failed": SKILL_FAILED, "cancelled": CANCELLED}.get(str(task.get("status")))
+
+
+def _declared_type(spec: Any) -> str | None:
+    """The type a field declares: shorthand ("string (optional)") or JSON Schema ({"type": ...})."""
+    if isinstance(spec, dict):
+        word = spec.get("type")
+    elif isinstance(spec, str) and spec.strip():
+        word = spec.split(maxsplit=1)[0].lower()
+    else:
+        return None
+    return word if isinstance(word, str) and word in _TYPES else None
+
+
+def input_fields(schema: Json) -> dict[str, tuple[str | None, bool]]:
+    """A skill's declared input fields, as {name: (type or None, required)}.
+
+    Reads the shorthand ``{"text": "string", "style": "string (optional)"}`` and a JSON Schema
+    object with ``properties`` and ``required``. A field whose declaration this can't read is
+    left out, so it is never enforced."""
+    props = schema.get("properties")
+    if isinstance(props, dict):
+        required = schema.get("required")
+        names = {r for r in required if isinstance(r, str)} if isinstance(required, list) else set()
+        return {str(k): (_declared_type(v), k in names) for k, v in props.items()}
+    return {str(k): (_declared_type(v), "optional" not in v.lower()) for k, v in schema.items() if isinstance(v, str)}
+
+
+def describe_fields(schema: Json) -> str:
+    """The declared fields in one line, for error messages: "text (string), style (string, optional)"."""
+    return ", ".join(
+        f"{name} ({kind or 'any'}{'' if required else ', optional'})"
+        for name, (kind, required) in input_fields(schema).items()
+    )
+
+
+def _type_name(value: Any) -> str:
+    for kind, name in _JSON_TYPES:
+        if isinstance(value, kind):
+            return name
+    return "null" if value is None else type(value).__name__
+
+
+def _fits(value: Any, kind: str) -> bool:
+    got = _type_name(value)
+    return got == kind or (kind == "number" and got == "integer")
+
+
+def check_input(schema: Json, payload: Json) -> list[str]:
+    """What is wrong with `payload` for a skill declaring `schema`: missing required fields and
+    fields of the wrong type. Empty when it fits. Fields the skill doesn't declare are allowed.
+    Never quotes the payload's values, only their types."""
+    problems = []
+    for name, (kind, required) in input_fields(schema).items():
+        if name not in payload:
+            if required:
+                problems.append(f"missing field `{name}`")
+        elif kind and not _fits(payload[name], kind):
+            problems.append(f"`{name}` must be {kind}, got {_type_name(payload[name])}")
+    return problems
+
+
 # --- progress and cancellation, for skills that run a while -------------------
 
 
@@ -148,7 +251,7 @@ STOP_WORDS = frozenset(
 )
 
 
-@skill("echo", "Return the input unchanged. Useful to test a connection.", {"any": "object"})
+@skill("echo", "Return the input object unchanged. Useful to test a connection.")
 def _echo(inp: Json) -> Json:
     return inp
 

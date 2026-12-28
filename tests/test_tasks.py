@@ -231,3 +231,41 @@ def test_wait_covers_the_whole_exchange(monkeypatch):
     task = client.send_task(None, {"id": "p", "status": "connected"}, "x", {}, wait=1)
     assert task["status"] == "running"
     assert time.perf_counter() - t0 < 1.5
+
+
+# ---------------------------------------------------------------- input checks and error codes
+
+
+def test_bad_input_fails_at_once_without_running_the_skill(node, monkeypatch):
+    ran = []
+    sk = skills.Skill("test.typed", "typed", {"n": "integer", "note": "string (optional)"}, ran.append)
+    monkeypatch.setitem(skills.REGISTRY, sk.id, sk)
+    task = send(node, sk.id, input={"note": 3})
+    assert task["status"] == "failed" and task["error_code"] == "bad_input"
+    assert task["error"] == (
+        "bad input for test.typed: missing field `n`; `note` must be string, got integer. "
+        "It takes: n (integer), note (string, optional)"
+    )
+    assert ran == [] and in_flight(node) == 0
+    assert poll(node, task, wait=0)["error_code"] == "bad_input"  # the caller can look it up again
+    assert send(node, sk.id, input={"n": 1}, wait=5)["status"] == "completed"
+
+
+def test_failed_tasks_carry_the_skill_s_code(node, monkeypatch):
+    def lookup(_inp):
+        raise skills.SkillError("not_found", "no such file")
+
+    def crash(_inp):
+        raise RuntimeError("boom")
+
+    for sid, fn in (("test.lookup", lookup), ("test.crash", crash)):
+        monkeypatch.setitem(skills.REGISTRY, sid, skills.Skill(sid, sid, {}, fn))
+    found = send(node, "test.lookup", wait=5)
+    assert (found["status"], found["error_code"], found["error"]) == ("failed", "not_found", "SkillError: no such file")
+    crashed = send(node, "test.crash", wait=5)
+    assert (crashed["error_code"], crashed["error"]) == ("skill_failed", "RuntimeError: boom")
+
+
+def test_cancelled_tasks_say_so_in_their_code(node):
+    task = send(node, "test.block")
+    assert node.on_task_cancel(HEADERS, task["id"])["error_code"] == "cancelled"

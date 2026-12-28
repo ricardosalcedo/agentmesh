@@ -31,7 +31,7 @@ agentmesh ask text.upper "hello"     # from a peer
 |---|---|
 | `skill_id` | unique name. Use `area.action` (`text.upper`, `code.review`) |
 | `description` | one line shown to peers and to agents using `mesh_peers`. Say what it does and returns |
-| `input_schema` | a short description of the expected input fields (informational) |
+| `input_schema` | the input fields, e.g. `{"text": "string", "style": "string (optional)"}`. The node checks input against it before the skill runs ([Input checks](#input-checks-and-error-codes)) |
 | `public` | `False` keeps the skill off the network (local-only helper) |
 | `available` | function returning `bool`, checked on every request. Use it to hide a skill whose requirements are missing (no API key, tool not installed) |
 | `slow` | `True` for skills that take seconds or more (calling a model, running an agent or a long command). They run on a separate, smaller worker pool (2 threads), so quick skills never wait behind them. `agent.ask` and the `llm.*` skills are slow |
@@ -42,13 +42,16 @@ agentmesh ask text.upper "hello"     # from a peer
 flowchart LR
     req["peer request"] --> auth{"authenticated<br/>and allowed?"}
     auth -- no --> deny["401 / 403 / 404"]
-    auth -- yes --> pool["worker pool<br/>(4 fast · 2 slow)"] --> fn["your function(input)"]
+    auth -- yes --> check{"input fits the<br/>declared fields?"}
+    check -- no --> bad["task: failed, error_code bad_input"]
+    check -- yes --> pool["worker pool<br/>(4 fast · 2 slow)"] --> fn["your function(input)"]
     fn -- returns --> ok["task: completed + result"]
-    fn -- raises --> err["task: failed + 'ErrorType: message'"]
+    fn -- raises --> err["task: failed + 'ErrorType: message' + error_code"]
 ```
 
 - Raise an exception to report a failure; its message is sent to the caller.
-  Never put secrets in error messages.
+  Never put secrets in error messages. Raise `SkillError(code, message)` to give the
+  failure a code of your own (see below).
 - Skills run on worker threads; keep them thread-safe.
 - A caller waits up to its own timeout (default 120 s from the CLI).
 
@@ -93,6 +96,50 @@ stops the agent process when the task is cancelled.
   or contacts other services should be limited with `agentmesh allow`, or default
   to off through `available`.
 - **One job per skill.** Two small skills route better than one with a mode flag.
+
+## Input checks and error codes
+
+The node checks a task's input against the skill's `input_schema` before the skill runs. Input
+that doesn't fit fails at once with `error_code` `bad_input`, and the error says what is wrong
+and what the skill takes:
+
+```text
+bad input for text.stats: missing field `text`. It takes: text (string)
+```
+
+- Each declared field is required, unless its description contains `optional`.
+- The first word of a description is its type when it is one of `string`, `number`,
+  `integer`, `boolean`, `object` or `array`; then a value of another type is refused. An
+  integer counts as a number, a boolean doesn't count as an integer. Other descriptions
+  (`"a folder on this machine"`) only make the field required.
+- A JSON Schema object (`{"type": "object", "properties": {...}, "required": [...]}`) works
+  too: fields in `required` must be there, and each property's `type` is checked.
+- Fields the skill doesn't declare are allowed, so a skill with no `input_schema` takes anything.
+- The error names fields and types, never the values that were sent.
+
+Every failed or cancelled task carries an `error_code`, so a calling agent can act on it
+without reading the message:
+
+| `error_code` | meaning |
+|---|---|
+| `bad_input` | the input didn't fit the declared fields; nothing ran. `ask` doesn't retry it on another peer |
+| `skill_failed` | the skill raised an exception |
+| `cancelled` | the caller cancelled the task |
+| your own | the skill raised `SkillError(code, message)` |
+
+```python
+from agentmesh.skills import SkillError, skill
+
+
+@skill("files.read", "Read a text file from the shared folder.", {"name": "string"})
+def read(inp):
+    path = SHARED / inp["name"]
+    if not path.is_file():
+        raise SkillError("not_found", f"no file named {inp['name']}")
+    ...
+```
+
+A code is lower_snake_case, at most 40 characters.
 
 ## Built-in LLM skills
 

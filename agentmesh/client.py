@@ -15,7 +15,7 @@ from http.client import HTTPException, HTTPSConnection
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import PROTOCOL_VERSION, rotation
+from . import PROTOCOL_VERSION, rotation, skills
 from .config import (
     CONNECTED,
     OUTGOING,
@@ -523,10 +523,19 @@ def ask(
             errors.append(str(e))
             continue
         _note(peer["id"], ok=result["status"] != "failed")
-        if result["status"] != "failed" or peer_id or (cancel is not None and cancel.is_set()):
-            return result  # completed, cancelled, or still running: not a reason to try another peer
+        if _final(result, peer_id, cancel):
+            return result
         errors.append(f"{peer['id']}: {result.get('error')}")
     raise MeshError("all candidates failed: " + "; ".join(errors))
+
+
+def _final(result: Json, peer_id: str | None, cancel: threading.Event | None) -> bool:
+    """Whether a task's answer ends ask(). Completed, cancelled or still running: there is no
+    reason to try another peer. Nor when the input was refused (bad_input): another peer would
+    refuse it too, and should not receive it."""
+    if result["status"] != "failed" or peer_id or (cancel is not None and cancel.is_set()):
+        return True
+    return result.get("error_code") == skills.BAD_INPUT
 
 
 def route_order(candidates: list[Json]) -> list[Json]:

@@ -142,3 +142,20 @@ def test_a_silent_peer_costs_seconds_not_minutes(monkeypatch, tmp_path):
     finally:
         for s in silent:
             s.close()
+
+
+def test_ask_does_not_hand_refused_input_to_another_peer(no_failures, monkeypatch, tmp_path):
+    client = no_failures
+    store = PeerStore(tmp_path / "peers.json")
+    for p in "ab":
+        store.put(p, _peer(p))
+    tried = []
+
+    def refuse(_settings, peer, skill, payload, wait, **_kw):
+        tried.append(peer["id"])
+        return {"id": "t", "status": "failed", "error_code": "bad_input", "error": "missing field", "peer": peer["id"]}
+
+    monkeypatch.setattr(client, "send_task", refuse)
+    monkeypatch.setattr(client, "refresh_cards", lambda _peers: None)
+    assert client.ask(None, store, "echo", {})["error_code"] == "bad_input"
+    assert len(tried) == 1  # another peer would refuse it too, and should not see it
