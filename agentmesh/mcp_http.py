@@ -35,14 +35,17 @@ import threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 from . import identity, mcp
 from .config import Json, home, load_settings, read_json, write_json
+from .mcp_oauth import OAuthError, OAuthServer, add_static_client, approval_page, error_page, redirect_uri_ok
 from .server import BoundedHTTPServer
 
 DEFAULT_PORT = 7780
 DEFAULT_SKILLS = ("echo", "text.stats")
 MAX_BODY = 1_000_000
+MAX_FORM = 16_000  # OAuth requests are small
 MAX_CONNECTIONS = 32  # at once; more are closed straight away
 SOCKET_TIMEOUT = 15  # seconds one read or write may stall
 # Seconds a connection has to finish sending its request (TLS handshake, request line, headers
@@ -117,8 +120,21 @@ class _Server(BoundedHTTPServer):
     daemon_threads = True
 
 
+_PAGE_HEADERS = {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+_NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+_RESOURCE_METADATA = ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource" + PATH)
+_SERVER_METADATA = "/.well-known/oauth-authorization-server"
+
+
 class Handler(BaseHTTPRequestHandler):
     token: str = ""
+    oauth: OAuthServer | None = None
     server_version = "AgentMesh-MCP"
     timeout = SOCKET_TIMEOUT
 
@@ -144,48 +160,73 @@ class Handler(BaseHTTPRequestHandler):
         self._deadline.cancel()
         super().finish()
 
-    def _send(self, code: int, body: Json | None = None, headers: dict[str, str] | None = None) -> None:
-        data = b"" if body is None else json.dumps(body).encode()
+    def _send_bytes(self, code: int, data: bytes, headers: dict[str, str]) -> None:
         self.send_response(code)
-        for name, value in (headers or {}).items():
+        for name, value in headers.items():
             self.send_header(name, value)
-        if body is not None:
-            self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
+    def _send(self, code: int, body: Json | None = None, headers: dict[str, str] | None = None) -> None:
+        extra = {"Content-Type": "application/json"} if body is not None else {}
+        self._send_bytes(code, b"" if body is None else json.dumps(body).encode(), (headers or {}) | extra)
+
     def _authorized(self) -> bool:
         sent = self.headers.get("Authorization", "")
-        return sent.startswith("Bearer ") and hmac.compare_digest(sent[7:].encode(), self.token.encode())
+        if not sent.startswith("Bearer "):
+            return False
+        if hmac.compare_digest(sent[7:].encode(), self.token.encode()):
+            return True
+        return self.oauth is not None and self.oauth.valid_access_token(sent[7:])
 
-    def _read(self) -> Any:
-        """The request's JSON body. Raises _BadRequest with the answer to send instead."""
+    def _read_bytes(self, limit: int = MAX_BODY) -> bytes:
+        """The request's body. Raises _BadRequest with the answer to send instead."""
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
             raise _BadRequest(411, {"error": "Content-Length required"}) from None
-        if length > MAX_BODY:
-            raise _BadRequest(413, {"error": f"body larger than {MAX_BODY} bytes"})
+        if length > limit:
+            raise _BadRequest(413, {"error": f"body larger than {limit} bytes"})
         if length <= 0:
             raise _BadRequest(400, {"error": "empty body"})
+        return self.rfile.read(length)
+
+    def _read(self) -> Any:
+        """The request's JSON body."""
+        data = self._read_bytes()
         try:
-            return json.loads(self.rfile.read(length))
+            return json.loads(data)
         except ValueError:
             raise _BadRequest(400, mcp._rpc_error(None, -32700, "parse error")) from None
 
+    def _form(self) -> dict[str, str]:
+        """A form-encoded body (OAuth's /token and the approval page), first value of each field."""
+        pairs = parse_qsl(self._read_bytes(MAX_FORM).decode("utf-8", "replace"), keep_blank_values=True)
+        self._request_read()
+        form: dict[str, str] = {}
+        for key, value in pairs:
+            form.setdefault(key, value)
+        return form
+
     def do_POST(self) -> None:
-        if self.path.split("?")[0] != PATH:
-            self._send(404, {"error": "not found"})
-            return
-        if not self._authorized():
-            self._send(401, {"error": "missing or wrong bearer token"}, {"WWW-Authenticate": "Bearer"})
-            return
+        path = self.path.split("?")[0]
         try:
-            msg = self._read()
+            if path == PATH:
+                self._post_mcp()
+            elif self.oauth is not None and path in ("/register", "/token", "/authorize"):
+                {"/register": self._register, "/token": self._token, "/authorize": self._approve}[path](self.oauth)
+            else:
+                self._send(404, {"error": "not found"})
         except _BadRequest as e:
             self._send(e.status, e.body)
+
+    def _post_mcp(self) -> None:
+        if not self._authorized():
+            challenge = self.oauth.challenge() if self.oauth is not None else "Bearer"
+            self._send(401, {"error": "missing or wrong bearer token"}, {"WWW-Authenticate": challenge})
             return
+        msg = self._read()
         self._request_read()
         if isinstance(msg, list):  # batches were dropped from MCP in 2025-06-18
             self._send(400, mcp._rpc_error(None, -32600, "send one JSON-RPC message per request"))
@@ -199,10 +240,57 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, reply)
 
-    def do_GET(self) -> None:  # no server-initiated event stream; a health check for load balancers
+    # ---- OAuth (only with --oauth)
+
+    def _register(self, oauth: OAuthServer) -> None:
+        try:
+            body = json.loads(self._read_bytes(MAX_FORM))
+        except ValueError:
+            body = None
         self._request_read()
-        if self.path == HEALTH_PATH:
+        try:
+            self._send(201, oauth.register(body), _NO_STORE)
+        except OAuthError as e:
+            self._send(e.status, e.body(), _NO_STORE)
+
+    def _token(self, oauth: OAuthServer) -> None:
+        try:
+            self._send(200, oauth.token(self._form()), _NO_STORE)
+        except OAuthError as e:
+            self._send(e.status, e.body(), _NO_STORE)
+
+    def _show_approval(self, oauth: OAuthServer, params: dict[str, str], error: str = "", status: int = 200) -> None:
+        try:
+            request = oauth.check_request(params)
+        except OAuthError as e:  # never redirect to an unchecked address: say it here
+            self._send_bytes(400, error_page(f"This sign-in can't go on: {e.description}"), _PAGE_HEADERS)
+            return
+        self._send_bytes(status, approval_page(params, str(request["name"]), error), _PAGE_HEADERS)
+
+    def _approve(self, oauth: OAuthServer) -> None:
+        form = self._form()
+        owner_token = form.pop("owner_token", "")
+        try:
+            location = oauth.approve(form, owner_token)
+        except OAuthError as e:
+            self._show_approval(oauth, form, e.description, e.status if e.status in (401, 429) else 400)
+            return
+        self._send_bytes(
+            302, b"", {"Location": location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+        )
+
+    def do_GET(self) -> None:  # no server-initiated event stream; a health check; OAuth discovery
+        self._request_read()
+        parts = urlsplit(self.path)
+        oauth = self.oauth
+        if parts.path == HEALTH_PATH:
             self._send(200, {"ok": True})
+        elif oauth is not None and parts.path in _RESOURCE_METADATA:
+            self._send(200, oauth.resource_metadata())
+        elif oauth is not None and parts.path == _SERVER_METADATA:
+            self._send(200, oauth.server_metadata())
+        elif oauth is not None and parts.path == "/authorize":
+            self._show_approval(oauth, dict(parse_qsl(parts.query, keep_blank_values=True)))
         else:
             self._send(405, {"error": "use POST"}, {"Allow": "POST"})
 
@@ -210,7 +298,15 @@ class Handler(BaseHTTPRequestHandler):
         self._send(405, {"error": "use POST"}, {"Allow": "POST"})
 
 
-def make_server(host: str, port: int, token: str, allowed: frozenset[str], *, tls: bool = False) -> BoundedHTTPServer:
+def make_server(
+    host: str,
+    port: int,
+    token: str,
+    allowed: frozenset[str],
+    *,
+    tls: bool = False,
+    oauth: OAuthServer | None = None,
+) -> BoundedHTTPServer:
     """Bind the server and set the policy for remote callers (doesn't start serving)."""
     mcp.POLICY.skills, mcp.POLICY.max_wait, mcp.POLICY.tools = allowed, MAX_WAIT, REMOTE_TOOLS
 
@@ -218,6 +314,7 @@ def make_server(host: str, port: int, token: str, allowed: frozenset[str], *, tl
         pass
 
     BoundHandler.token = token
+    BoundHandler.oauth = oauth
     server = _Server((check_host(host, tls=tls), port), BoundHandler)
     if tls:  # the node's own key; the handshake runs on each connection's thread, as in the node
         ctx = identity.server_context(load_settings().identity)
@@ -225,14 +322,42 @@ def make_server(host: str, port: int, token: str, allowed: frozenset[str], *, tl
     return server
 
 
+def add_oauth_client(redirect_uri: str, name: str = "") -> str:
+    """Register an app by hand (one that asks for a client ID, like Grok) and return its ID."""
+    if not redirect_uri_ok(redirect_uri):
+        raise SetupError("the redirect URI must be https:// (or http:// on localhost), with no #fragment")
+    return add_static_client(redirect_uri, name)
+
+
+def make_oauth(public_url: str | None, token: str) -> OAuthServer:
+    """The OAuth side for --oauth. Apps reach it at the public HTTPS address, never the local one."""
+    url = public_url or os.environ.get("AGENTMESH_MCP_PUBLIC_URL", "")
+    if not url:
+        raise SetupError("--oauth needs --public-url, the https:// address apps use to reach this endpoint")
+    try:
+        return OAuthServer(url, token)
+    except ValueError as e:
+        raise SetupError(f"--public-url: {e}") from None
+
+
 def run(
-    host: str = "127.0.0.1", port: int = DEFAULT_PORT, allow_skills: str | None = None, *, tls: bool = False
+    host: str = "127.0.0.1",
+    port: int = DEFAULT_PORT,
+    allow_skills: str | None = None,
+    *,
+    tls: bool = False,
+    oauth: bool = False,
+    public_url: str | None = None,
 ) -> None:
     created = not token_file().exists() and "AGENTMESH_MCP_TOKEN" not in os.environ
-    server = make_server(host, port, load_token(), parse_skills(allow_skills), tls=tls)
+    token = load_token()
+    auth = make_oauth(public_url, token) if oauth else None
+    server = make_server(host, port, token, parse_skills(allow_skills), tls=tls, oauth=auth)
     where = f"{'https' if tls else 'http'}://{host}:{server.server_address[1]}{PATH}"
     note = "TLS with the node's key" if tls else "this machine only; put a tunnel in front of it"
     print(f"AgentMesh MCP over HTTP on {where} ({note})", file=sys.stderr)
+    if auth is not None:
+        print(f"OAuth sign-in on for {auth.resource}; approving an app takes the token", file=sys.stderr)
     print(f"skills callers may ask for: {', '.join(sorted(mcp.POLICY.skills or ()))}", file=sys.stderr)
     if created:
         print(f"made a new token in {token_file()}; `agentmesh mcp --show-token` prints it", file=sys.stderr)

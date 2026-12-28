@@ -76,6 +76,7 @@ flowchart LR
 | `auto_accept` | anyone who can reach you becomes a peer | use only on a private network, together with a narrow `default_allowed_skills` |
 | Plugins in `skills/` | plugin code runs with your full user privileges | only install plugin files you have read |
 | `agentmesh mcp --http` | anyone with its URL and token can ask your peers for the allowed skills, through an app you don't run; text the app reads can steer its calls | keep the default `--allow-skills echo,text.stats` until you trust the setup; leave `agent.ask` off the list; without `--tls` it listens on loopback only, in plain HTTP, so keep the tunnel on the same machine; with `--tls` (any address) put it behind a load balancer; over HTTP, callers can't use `mesh_discover` and can only follow or cancel tasks they started; delete `mcp_http.json` (or change `AGENTMESH_MCP_TOKEN`) to change the token |
+| `agentmesh mcp --http --oauth` | an app you approve gets an hour-long token, renewed for 30 days, with the same skills as the fixed token; a look-alike page could ask for the endpoint's token | paste the token only on your own endpoint's *Approve* page, at your `--public-url`; wrong tokens there are limited to 10 every 10 minutes; delete `mcp_oauth.json` and `mcp_oauth_clients.json` to sign every app out |
 
 ### How pairing stays secure
 

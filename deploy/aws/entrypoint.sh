@@ -15,7 +15,8 @@ fi
 
 agentmesh serve &
 node=$!
-agentmesh mcp --http --tls --host 0.0.0.0 --port 7780 --allow-skills "$AGENTMESH_ALLOW_SKILLS" &
+# AGENTMESH_MCP_OAUTH=1 adds OAuth sign-in; AGENTMESH_MCP_PUBLIC_URL tells apps where to sign in.
+agentmesh mcp --http --tls --host 0.0.0.0 --port 7780 --allow-skills "$AGENTMESH_ALLOW_SKILLS" ${AGENTMESH_MCP_OAUTH:+--oauth} &
 endpoint=$!
 
 trap 'kill "$node" "$endpoint" 2>/dev/null || true' TERM INT

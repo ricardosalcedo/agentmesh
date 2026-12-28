@@ -539,8 +539,10 @@ def cmd_mcp(a: argparse.Namespace) -> None:
     try:
         if a.show_token:
             print(mcp_http.load_token(create=False))
+        elif a.add_oauth_client:
+            print(mcp_http.add_oauth_client(a.add_oauth_client, a.oauth_client_name or ""))
         elif a.http:
-            mcp_http.run(a.host, a.port, a.allow_skills, tls=a.tls)
+            mcp_http.run(a.host, a.port, a.allow_skills, tls=a.tls, oauth=a.oauth, public_url=a.public_url)
         else:
             run()
     except mcp_http.SetupError as e:
@@ -565,6 +567,14 @@ def _add_mcp_command(add: Add) -> None:
         "--allow-skills", help="with --http: skills callers may ask for, comma-separated (default: echo,text.stats)"
     )
     p.add_argument("--show-token", action="store_true", help="print the --http endpoint's bearer token and exit")
+    p.add_argument("--oauth", action="store_true", help="with --http: also let apps sign in with OAuth (ChatGPT, Grok)")
+    p.add_argument("--public-url", help="with --oauth: the https:// address apps use, e.g. https://mesh.example.com")
+    p.add_argument(
+        "--add-oauth-client",
+        metavar="REDIRECT_URI",
+        help="register an app that asks you for a client ID, print the ID and exit",
+    )
+    p.add_argument("--oauth-client-name", help="with --add-oauth-client: a name shown on the approval page")
 
 
 def _add_up_commands(add: Add) -> None:

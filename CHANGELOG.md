@@ -16,6 +16,13 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
   started from the endpoint. `--tls` serves it with the node's key on any address, behind a
   load balancer, and `GET /healthz` answers health checks.
   See [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#apps-that-connect-by-url-claude-on-your-phone-chatgpt-and-grok-on-the-web).
+- **OAuth sign-in for `agentmesh mcp --http`** (`--oauth --public-url https://...`), for
+  apps that can't send a fixed token, such as ChatGPT and Grok on the web. The endpoint
+  serves the MCP authorization spec's discovery documents, lets apps register themselves,
+  and shows an *Approve* page that takes the endpoint's token. PKCE (S256) only; access
+  tokens last an hour and are bound to the endpoint; refresh tokens change on each use; only
+  hashes are stored. `agentmesh mcp --add-oauth-client <redirect URI>` registers an app that
+  asks for a client ID. The fixed token keeps working.
 - **An optional AWS template** ([deploy/aws](deploy/aws/README.md)): Terraform for one Fargate
   task running a node and `mcp --http --tls`, behind an Application Load Balancer, with the
   token in Secrets Manager, the node's files on EFS and logs in CloudWatch. About $60 a month

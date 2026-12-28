@@ -304,6 +304,13 @@ resource "aws_ecs_task_definition" "this" {
   cpu                      = var.cpu
   memory                   = var.memory
   execution_role_arn       = aws_iam_role.execution.arn
+
+  lifecycle {
+    precondition {
+      condition     = !var.enable_oauth || var.domain_name != ""
+      error_message = "enable_oauth needs domain_name: apps sign in at https://<domain_name>, the name on your certificate."
+    }
+  }
   task_role_arn            = aws_iam_role.task.arn
 
   runtime_platform {
@@ -337,6 +344,8 @@ resource "aws_ecs_task_definition" "this" {
       { name = "AGENTMESH_PUBLIC_URL", value = local.node_url },
       { name = "AGENTMESH_ALLOW_SKILLS", value = local.allow_skills },
       { name = "AGENTMESH_HOME", value = local.data_dir },
+      { name = "AGENTMESH_MCP_OAUTH", value = var.enable_oauth ? "1" : "" },
+      { name = "AGENTMESH_MCP_PUBLIC_URL", value = var.enable_oauth ? "https://${var.domain_name}" : "" },
     ]
     secrets = [
       { name = "AGENTMESH_MCP_TOKEN", valueFrom = aws_secretsmanager_secret.token.arn },

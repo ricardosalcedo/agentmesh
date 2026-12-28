@@ -121,6 +121,12 @@ domain (e.g. `mesh.example.com`) in the same region.
 6. Add the connector in the app: the URL from `terraform output mcp_url`, *No sign in*, and
    the request header `Authorization: Bearer <token>`.
 
+   For apps that sign in with OAuth (ChatGPT, Grok), set `enable_oauth = true` (it needs
+   `domain_name`) and apply again. The app then opens the endpoint's *Approve* page, where
+   you paste the token. For Grok, register its client ID first with ECS Exec, as in step 5:
+   `agentmesh mcp --add-oauth-client https://grok.com/connectors-oauth-exchange-code/ --oauth-client-name Grok`.
+   See [OAuth sign-in](../../docs/INTEGRATIONS.md#oauth-sign-in-chatgpt-grok).
+
 To change the token, run `set_token_command` again and restart the task
 (`aws ecs update-service --cluster agentmesh --service agentmesh --force-new-deployment`).
 `terraform destroy` removes everything, but keeps nothing: the node's key goes with the EFS
