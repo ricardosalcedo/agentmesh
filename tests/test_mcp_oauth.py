@@ -8,6 +8,7 @@ import threading
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
+from helpers import is_private
 
 from agentmesh import mcp, mcp_http, mcp_oauth
 
@@ -290,7 +291,7 @@ def test_tokens_survive_a_restart_and_only_hashes_are_kept(oauth_endpoint, tmp_p
     _, _, tokens = sign_in(port)
     saved = (tmp_path / "mcp_oauth.json").read_text()
     assert tokens["access_token"] not in saved and tokens["refresh_token"] not in saved
-    assert (tmp_path / "mcp_oauth.json").stat().st_mode & 0o077 == 0
+    assert is_private(tmp_path / "mcp_oauth.json")
     assert mcp_oauth.OAuthServer(PUBLIC, TOKEN).valid_access_token(tokens["access_token"])
     assert not mcp_oauth.OAuthServer("https://other.example.com", TOKEN).valid_access_token(tokens["access_token"])
 
