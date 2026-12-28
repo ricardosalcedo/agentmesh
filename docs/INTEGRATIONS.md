@@ -175,7 +175,8 @@ The ChatGPT app for Mac includes Codex and uses the same `~/.codex/config.toml`,
 setup above is all it needs. Quit and reopen the app after changing the file. Its chats then
 list the AgentMesh tools, and the app asks before each call, showing the peer and input:
 check them, then choose **Allow once**. When it offers to approve actions for you, **Keep
-asking me** keeps that check. The ChatGPT website and mobile apps can't reach a local node.
+asking me** keeps that check. The ChatGPT website and mobile apps can't reach a local node
+(see [apps that connect by URL](#apps-that-connect-by-url-claude-on-your-phone-chatgpt-and-grok-on-the-web)).
 
 ### Grok (xAI)
 
@@ -207,9 +208,62 @@ versions; it has been `~/.codeium/windsurf/mcp_config.json`) and add:
 }
 ```
 
+### Apps that connect by URL (Claude on your phone, ChatGPT and Grok on the web)
+
+Apps that run in the cloud can't start `agentmesh mcp` on your machine; they call an MCP
+server by URL. `agentmesh mcp --http` serves the same tools over HTTP for them, on an
+always-on machine that runs a node:
+
+```bash
+agentmesh mcp --http                         # http://127.0.0.1:7780/mcp, echo and text.stats only
+agentmesh mcp --http --allow-skills echo,text.stats,llm.summarize
+agentmesh mcp --show-token                   # the bearer token callers must send
+```
+
+- **It listens on this machine only** (127.0.0.1, or another loopback address with
+  `--host`). A tunnel gives it a public HTTPS URL and ends TLS, so plain HTTP never leaves
+  the machine.
+- **Every request needs the token**, as `Authorization: Bearer <token>`. It is made on first
+  run and kept in `mcp_http.json` in the node's folder (owner-only), or set with
+  `AGENTMESH_MCP_TOKEN` (32+ characters). To change it, delete the file and restart.
+- **Callers may only ask for the skills you list** with `--allow-skills` (default
+  `echo,text.stats`). `mesh_peers` shows them only those. Each peer's own `allow` list
+  still applies too.
+- **Answers are JSON only**: no progress lines, and a call waits at most 90 seconds (a
+  Cloudflare tunnel closes requests after 100). Longer tasks come back `running`; the
+  agent follows them with `mesh_task`.
+
+With [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
+and a domain you have on Cloudflare:
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create agentmesh
+cloudflared tunnel route dns agentmesh mesh.example.com
+cloudflared tunnel run --url http://127.0.0.1:7780 agentmesh
+```
+
+The endpoint is then `https://mesh.example.com/mcp`. Run both `agentmesh mcp --http` and the
+tunnel as services so they survive restarts. A quick tunnel (`cloudflared tunnel --url
+http://127.0.0.1:7780`) works for a test, but its URL changes each time.
+
+Then add it to the app:
+
+- **Claude:** on claude.ai or Claude Desktop, add a custom connector with the URL, choose
+  *No sign in*, and add the request header `Authorization: Bearer <token>`. It is then in the
+  Claude apps for iOS and Android too.
+- **ChatGPT:** custom MCP servers are added on the web, in developer mode. ChatGPT supports
+  OAuth or no authentication, not a fixed header, so this endpoint doesn't work with it yet.
+- **Grok:** on grok.com, *Connectors*, *New Connector*, *Custom*, with the URL. Check
+  whether it can send the token header before relying on it.
+
+Anyone with the URL and the token can ask your peers for the listed skills, through
+whichever app holds the token. Keep `agent.ask` off the list until you trust the setup, and
+remember that a page or file the app reads can try to steer it into calls.
+
 ### Any other MCP client
 
-Command `uvx`, arguments `agentmesh-node mcp`, transport stdio. Without uv:
+Command `uvx`, arguments `agentmesh-node mcp`, transport stdio (or `--http` above). Without uv:
 `pipx run agentmesh-node mcp`, or `agentmesh mcp` if the package is installed.
 
 ### MCP Registry
