@@ -12,7 +12,14 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
   Cloudflare Tunnel to put behind HTTPS. Every request needs a bearer token (made on first
   run; `agentmesh mcp --show-token` prints it), callers may only ask for the skills given
   with `--allow-skills` (default `echo,text.stats`), and a call waits at most 90 seconds.
+  Over HTTP, `mesh_discover` isn't offered, and `mesh_task`/`mesh_cancel` only reach tasks
+  started from the endpoint. `--tls` serves it with the node's key on any address, behind a
+  load balancer, and `GET /healthz` answers health checks.
   See [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#apps-that-connect-by-url-claude-on-your-phone-chatgpt-and-grok-on-the-web).
+- **An optional AWS template** ([deploy/aws](deploy/aws/README.md)): Terraform for one Fargate
+  task running a node and `mcp --http --tls`, behind an Application Load Balancer, with the
+  token in Secrets Manager, the node's files on EFS and logs in CloudWatch. About $60 a month
+  with the defaults.
 - **Skill input is checked before the skill runs.** The node compares a task's input with
   the skill's declared fields: a missing field, or a value of the wrong type, fails the task
   at once with an error that says what is wrong and what the skill takes. Nothing runs, and

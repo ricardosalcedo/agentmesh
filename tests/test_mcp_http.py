@@ -3,12 +3,14 @@
 import http.client
 import json
 import os
+import ssl
 import threading
 
 import pytest
 
 from agentmesh import client, mcp, mcp_http
-from agentmesh.config import PeerStore
+from agentmesh.config import PeerStore, load_settings
+from agentmesh.identity import fingerprint_of_cert
 
 TOKEN = "k" * 40
 
@@ -162,6 +164,36 @@ def test_only_loopback_addresses(host):
 def test_loopback_addresses_are_fine():
     for host in ("127.0.0.1", "::1", "localhost"):
         assert mcp_http.check_host(host) == host
+
+
+def test_other_addresses_need_tls():
+    assert mcp_http.check_host("0.0.0.0", tls=True) == "0.0.0.0"  # noqa: S104 - checked, never bound
+
+
+def test_health_check_needs_no_token(endpoint):
+    status, body, _ = post(endpoint, b"", path="/healthz", method="GET", token=None)
+    assert (status, body) == (200, {"ok": True})
+
+
+def test_tls_mode_serves_the_node_s_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTMESH_HOME", str(tmp_path))
+    monkeypatch.setattr(mcp, "POLICY", mcp.Policy())
+    server = mcp_http.make_server("127.0.0.1", 0, TOKEN, mcp_http.parse_skills(None), tls=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        port = server.server_address[1]
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # self-signed, as a load balancer sees it
+        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=10, context=ctx)
+        conn.connect()
+        assert fingerprint_of_cert(conn.sock.getpeercert(binary_form=True)) == load_settings().fingerprint
+        assert conn.sock.version() == "TLSv1.3"
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        conn.request("POST", "/mcp", body=body, headers={"Authorization": f"Bearer {TOKEN}"})
+        assert json.loads(conn.getresponse().read())["result"] == {}
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_token_is_made_once_and_kept_private(tmp_path, monkeypatch):

@@ -220,9 +220,12 @@ agentmesh mcp --http --allow-skills echo,text.stats,llm.summarize
 agentmesh mcp --show-token                   # the bearer token callers must send
 ```
 
-- **It listens on this machine only** (127.0.0.1, or another loopback address with
-  `--host`). A tunnel gives it a public HTTPS URL and ends TLS, so plain HTTP never leaves
-  the machine.
+- **Plain HTTP stays on this machine.** Without `--tls` it listens on loopback only
+  (127.0.0.1, or another loopback address with `--host`), and a tunnel gives it a public
+  HTTPS URL. With `--tls` it serves TLS 1.3 with the node's own key and may listen on any
+  address, for a load balancer in front of it; [deploy/aws](../deploy/aws/README.md) is a
+  Terraform template that runs it that way on AWS Fargate.
+- `GET /healthz` answers `{"ok": true}` without a token, for health checks.
 - **Every request needs the token**, as `Authorization: Bearer <token>`. It is made on first
   run and kept in `mcp_http.json` in the node's folder (owner-only), or set with
   `AGENTMESH_MCP_TOKEN` (32+ characters). To change it, delete the file and restart.
