@@ -27,6 +27,7 @@ import html
 import secrets
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -108,13 +109,18 @@ def new_client(redirect_uris: Any, name: Any = "") -> Json:
     return {"redirect_uris": list(redirect_uris), "name": str(name or "")[:MAX_NAME], "created": _now()}
 
 
+def _client_id(prefix: str) -> str:
+    """A public client's ID: unique, not a secret (apps send it in the open, and PKCE does the proving)."""
+    return prefix + uuid.uuid4().hex
+
+
 def clients_file() -> Path:
     return home() / "mcp_oauth_clients.json"
 
 
 def add_static_client(redirect_uri: str, name: str = "") -> str:
     """Register an app by hand (for apps that ask for a client ID). Returns its client_id."""
-    client_id = "amc_" + secrets.token_urlsafe(16)
+    client_id = _client_id("amc_")
     clients = read_json(clients_file(), {})
     clients[client_id] = new_client([redirect_uri], name)
     write_json(clients_file(), clients)
@@ -178,7 +184,7 @@ class OAuthServer:
         if body.get("token_endpoint_auth_method", "none") != "none":
             raise OAuthError(400, "invalid_client_metadata", "only public clients: token_endpoint_auth_method none")
         client = new_client(body.get("redirect_uris"), body.get("client_name"))
-        client_id = "amd_" + secrets.token_urlsafe(16)
+        client_id = _client_id("amd_")
         now = _now()
         with self.lock:
             self.registrations = [t for t in self.registrations if now - t < FAILURE_WINDOW]
@@ -193,7 +199,7 @@ class OAuthServer:
             "client_id_issued_at": int(client["created"]),
             "client_name": client["name"],
             "redirect_uris": client["redirect_uris"],
-            "token_endpoint_auth_method": "none",
+            "token_endpoint_auth_method": "none",  # nosec B105 - an auth method name, not a password
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
         }
@@ -311,7 +317,7 @@ class OAuthServer:
             self._save()
         return {
             "access_token": access,
-            "token_type": "Bearer",
+            "token_type": "Bearer",  # nosec B105 - a token type, not a secret
             "expires_in": ACCESS_TTL,
             "refresh_token": refresh,
             "scope": SCOPE,
