@@ -43,7 +43,12 @@ def test_initialize_and_list_tools(endpoint):
     assert status == 200 and resp.getheader("Content-Type") == "application/json"
     assert body["result"]["serverInfo"]["name"] == "agentmesh"
     names = {t["name"] for t in rpc(endpoint, "tools/list")[1]["result"]["tools"]}
-    assert names == {"mesh_status", "mesh_peers", "mesh_discover", "mesh_ask", "mesh_task", "mesh_cancel"}
+    assert names == {"mesh_status", "mesh_peers", "mesh_ask", "mesh_task", "mesh_cancel"}  # no LAN discovery
+
+
+def test_mesh_discover_is_not_offered(endpoint):
+    body = rpc(endpoint, "tools/call", {"name": "mesh_discover", "arguments": {}})[1]
+    assert body["error"]["message"] == "unknown tool: mesh_discover"
 
 
 @pytest.mark.parametrize("token", [None, "", "wrong" * 10, TOKEN + "x"])
@@ -73,7 +78,14 @@ def test_bodies_that_get_no_tool_result(endpoint, body, status):
 
 
 def test_body_size_is_capped(endpoint):
-    assert post(endpoint, b"x" * (mcp_http.MAX_BODY + 1))[0] == 413
+    # Only announce the size: the server answers from the header without reading the body, so
+    # sending a real 1 MB body races its reply (the client can hit a closed socket).
+    conn = http.client.HTTPConnection("127.0.0.1", endpoint, timeout=10)
+    conn.putrequest("POST", "/mcp")
+    conn.putheader("Authorization", f"Bearer {TOKEN}")
+    conn.putheader("Content-Length", str(mcp_http.MAX_BODY + 1))
+    conn.endheaders()
+    assert conn.getresponse().status == 413
 
 
 def test_mesh_ask_is_limited_to_the_allowed_skills(endpoint):
@@ -107,6 +119,38 @@ def test_waits_stay_under_the_tunnel_timeout(endpoint, monkeypatch):
     args = {"skill": "echo", "input": {}, "wait_seconds": 300}
     assert "isError" not in rpc(endpoint, "tools/call", {"name": "mesh_ask", "arguments": args})[1]["result"]
     assert seen["wait"] == mcp_http.MAX_WAIT
+
+
+def test_callers_follow_and_cancel_only_their_own_tasks(endpoint, monkeypatch):
+    task = {"peer": "agent-bob", "id": "mine", "skill": "echo", "status": "running"}
+    monkeypatch.setattr(client, "ask", lambda *_a, **_k: dict(task))
+    monkeypatch.setattr(client, "get_task", lambda *_a, **_k: dict(task, status="completed", result={}))
+    rpc(endpoint, "tools/call", {"name": "mesh_ask", "arguments": {"skill": "echo", "input": {}}})
+
+    def follow(task_id):
+        args = {"peer": "agent-bob", "task_id": task_id}
+        return rpc(endpoint, "tools/call", {"name": "mesh_task", "arguments": args})[1]["result"]
+
+    assert follow("mine")["structuredContent"]["status"] == "completed"
+    other = follow("the-users-own")  # e.g. an agent.ask the user started over stdio
+    assert other["isError"] is True
+    assert "no task the-users-own on agent-bob was started from this endpoint" in other["content"][0]["text"]
+    args = {"peer": "agent-bob", "task_id": "the-users-own"}
+    cancel = rpc(endpoint, "tools/call", {"name": "mesh_cancel", "arguments": args})[1]["result"]
+    assert cancel["isError"] is True and "started from this endpoint" in cancel["content"][0]["text"]
+
+
+def test_remembered_tasks_are_bounded():
+    policy = mcp.Policy(skills=frozenset({"echo"}))
+    for n in range(mcp.MAX_REMEMBERED + 5):
+        policy.remember({"peer": "p", "id": str(n)})
+    assert len(policy.started) == mcp.MAX_REMEMBERED
+    assert not policy.owns("p", "0") and policy.owns("p", str(mcp.MAX_REMEMBERED + 4))
+
+
+def test_slow_clients_and_connection_floods_are_bounded(endpoint):
+    assert mcp_http.Handler.timeout == mcp_http.SOCKET_TIMEOUT
+    assert mcp_http._Server.max_connections == mcp_http.MAX_CONNECTIONS
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.20", "::", "example.com"])  # noqa: S104 - refused, never bound
@@ -150,4 +194,6 @@ def test_allow_skills():
 
 
 def test_stdio_has_no_limits():
-    assert mcp.Policy().skills is None and mcp.Policy().max_wait == mcp.MAX_WAIT
+    policy = mcp.Policy()
+    assert policy.skills is None and policy.tools is None and policy.max_wait == mcp.MAX_WAIT
+    assert policy.owns("any-peer", "any-task") and policy.tool_allowed("mesh_discover")

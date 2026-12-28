@@ -25,6 +25,7 @@ plus the same JSON as text, for clients that predate structured output.
 
 from __future__ import annotations
 
+import collections
 import contextvars
 import json
 import sys
@@ -42,6 +43,7 @@ from .identity import display_fingerprint
 # Newest first. A client asking for anything else gets the newest one (MCP version negotiation).
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_WAIT = 300  # seconds mesh_ask may wait for a result
+MAX_REMEMBERED = 1000  # tasks a remote endpoint remembers starting
 
 INSTRUCTIONS = (
     "AgentMesh lets you hand tasks to other people's agents that the user has paired with. "
@@ -326,6 +328,25 @@ class Policy:
 
     skills: frozenset[str] | None = None  # skills the caller may ask peers for; None: any
     max_wait: float = MAX_WAIT  # seconds a call may wait: keep it under the tunnel's timeout
+    tools: frozenset[str] | None = None  # tools the caller may list and call; None: all
+    # Tasks these callers started: they may follow or cancel only those, not the user's own.
+    started: collections.OrderedDict[tuple[str, str], None] = field(default_factory=collections.OrderedDict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def remember(self, task: Json) -> None:
+        if self.skills is None or not task.get("id"):
+            return
+        with self.lock:
+            self.started[(str(task.get("peer")), str(task["id"]))] = None
+            while len(self.started) > MAX_REMEMBERED:
+                self.started.popitem(last=False)
+
+    def owns(self, peer: str, task_id: str) -> bool:
+        with self.lock:
+            return self.skills is None or (peer, task_id) in self.started
+
+    def tool_allowed(self, name: Any) -> bool:
+        return name in HANDLERS and (self.tools is None or name in self.tools)
 
 
 POLICY = Policy()
@@ -485,18 +506,28 @@ def tool_ask(args: Json) -> Json:
         on_update=call.on_update,
         cancel=call.cancel,
     )
+    POLICY.remember(task)
     return _task_out(task, wait, skill_id)
+
+
+def _own_task(args: Json) -> tuple[str, str]:
+    """The task a call names, if the caller may see it: over HTTP, only tasks it started."""
+    peer_id, task_id = _required_str(args, "peer"), _required_str(args, "task_id")
+    if not POLICY.owns(peer_id, task_id):
+        raise ToolInputError(f"no task {task_id} on {peer_id} was started from this endpoint")
+    return peer_id, task_id
 
 
 def tool_task(args: Json) -> Json:
     _no_extra(args, {"peer", "task_id", "wait_seconds"})
     wait = _wait(args, 0, lower=0)
+    peer_id, task_id = _own_task(args)
     call = _call()
     task = client.get_task(
         load_settings(),
         PeerStore(),
-        _required_str(args, "peer"),
-        _required_str(args, "task_id"),
+        peer_id,
+        task_id,
         wait,
         on_update=call.on_update,
         cancel=call.cancel,
@@ -506,11 +537,11 @@ def tool_task(args: Json) -> Json:
 
 def tool_cancel(args: Json) -> Json:
     _no_extra(args, {"peer", "task_id"})
-    peer_id = _required_str(args, "peer")
+    peer_id, task_id = _own_task(args)
     peer = PeerStore().get(peer_id)
     if not peer:
         raise ToolInputError(f"unknown peer {peer_id}")
-    task = client.cancel_task(load_settings(), peer, _required_str(args, "task_id"))
+    task = client.cancel_task(load_settings(), peer, task_id)
     return _task_out(task, 0, None, cancelled_is_ok=True)
 
 
@@ -603,9 +634,9 @@ def handle(msg: Any) -> Json | None:
     if method == "initialize":
         result = _initialize(params)
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": [t for t in TOOLS if POLICY.tool_allowed(t["name"])]}
     elif method == "tools/call":
-        if params.get("name") not in HANDLERS:
+        if not POLICY.tool_allowed(params.get("name")):
             return _rpc_error(mid, -32602, f"unknown tool: {params.get('name')}")
         result = call_tool(params["name"], params.get("arguments") or {})
     elif method == "ping":

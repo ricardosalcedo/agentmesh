@@ -27,19 +27,24 @@ import json
 import os
 import secrets
 import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
 from . import mcp
 from .config import Json, home, read_json, write_json
+from .server import BoundedHTTPServer
 
 DEFAULT_PORT = 7780
 DEFAULT_SKILLS = ("echo", "text.stats")
 MAX_BODY = 1_000_000
+MAX_CONNECTIONS = 32  # at once; more are closed straight away
+SOCKET_TIMEOUT = 15  # seconds a read or write may stall: a slow client can't hold a thread for long
 MAX_WAIT = 90.0  # seconds; Cloudflare closes a proxied request after 100
 MIN_TOKEN = 32  # characters
 PATH = "/mcp"
+# mesh_discover lists nodes heard on this machine's LAN: nothing a caller elsewhere needs to see.
+REMOTE_TOOLS = frozenset({"mesh_status", "mesh_peers", "mesh_ask", "mesh_task", "mesh_cancel"})
 
 
 class SetupError(RuntimeError):
@@ -95,9 +100,15 @@ def parse_skills(value: str | None) -> frozenset[str]:
     return frozenset(names)
 
 
+class _Server(BoundedHTTPServer):
+    max_connections = MAX_CONNECTIONS
+    daemon_threads = True
+
+
 class Handler(BaseHTTPRequestHandler):
     token: str = ""
     server_version = "AgentMesh-MCP"
+    timeout = SOCKET_TIMEOUT
 
     def log_message(self, format: str, *args: Any) -> None:  # stdlib signature; bodies are never logged
         pass
@@ -163,17 +174,15 @@ class Handler(BaseHTTPRequestHandler):
         self._send(405, {"error": "use POST"}, {"Allow": "POST"})
 
 
-def make_server(host: str, port: int, token: str, allowed: frozenset[str]) -> ThreadingHTTPServer:
+def make_server(host: str, port: int, token: str, allowed: frozenset[str]) -> BoundedHTTPServer:
     """Bind the server and set the policy for remote callers (doesn't start serving)."""
-    mcp.POLICY.skills, mcp.POLICY.max_wait = allowed, MAX_WAIT
+    mcp.POLICY.skills, mcp.POLICY.max_wait, mcp.POLICY.tools = allowed, MAX_WAIT, REMOTE_TOOLS
 
     class BoundHandler(Handler):
         pass
 
     BoundHandler.token = token
-    server = ThreadingHTTPServer((check_host(host), port), BoundHandler)
-    server.daemon_threads = True
-    return server
+    return _Server((check_host(host), port), BoundHandler)
 
 
 def run(host: str = "127.0.0.1", port: int = DEFAULT_PORT, allow_skills: str | None = None) -> None:
