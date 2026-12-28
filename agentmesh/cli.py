@@ -532,10 +532,36 @@ def cmd_schema(a: argparse.Namespace) -> None:
     print(json.dumps(agentio.schema(a.parser), indent=2, default=str))
 
 
-def cmd_mcp(_: argparse.Namespace) -> None:
+def cmd_mcp(a: argparse.Namespace) -> None:
+    from . import mcp_http
     from .mcp import run
 
-    run()
+    try:
+        if a.show_token:
+            print(mcp_http.load_token(create=False))
+        elif a.http:
+            mcp_http.run(a.host, a.port, a.allow_skills)
+        else:
+            run()
+    except mcp_http.SetupError as e:
+        agentio.fail(e, "usage")
+    except OSError as e:  # the port is taken, most often
+        agentio.fail(f"can't listen on {a.host}:{a.port}: {e.strerror or e}")
+
+
+def _add_mcp_command(add: Add) -> None:
+    p = add("mcp", cmd_mcp, "run as an MCP server (stdio) so your agent can use the mesh", json_output=False)
+    p.add_argument(
+        "--http",
+        action="store_true",
+        help="serve over HTTP on this machine, for apps that connect by URL (via a tunnel)",
+    )
+    p.add_argument("--host", default="127.0.0.1", help="with --http: a loopback address (default 127.0.0.1)")
+    p.add_argument("--port", type=int, default=7780, help="with --http: the port (default 7780)")
+    p.add_argument(
+        "--allow-skills", help="with --http: skills callers may ask for, comma-separated (default: echo,text.stats)"
+    )
+    p.add_argument("--show-token", action="store_true", help="print the --http endpoint's bearer token and exit")
 
 
 def _add_up_commands(add: Add) -> None:
@@ -644,7 +670,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("peer")
     p.add_argument("task_id")
 
-    add("mcp", cmd_mcp, "run as an MCP server (stdio) so your agent can use the mesh", json_output=False)
+    _add_mcp_command(add)
     return ap
 
 

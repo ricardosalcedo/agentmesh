@@ -316,6 +316,29 @@ def _optional_str(args: Json, key: str) -> str | None:
     return value
 
 
+# ---------------------------------------------------------------- what callers may do
+
+
+@dataclass
+class Policy:
+    """Limits for callers that aren't on this machine (``agentmesh mcp --http``). Over stdio
+    the caller is a local agent, and nothing is limited beyond what peers allow."""
+
+    skills: frozenset[str] | None = None  # skills the caller may ask peers for; None: any
+    max_wait: float = MAX_WAIT  # seconds a call may wait: keep it under the tunnel's timeout
+
+
+POLICY = Policy()
+
+
+def _allowed(skill_id: str) -> bool:
+    return POLICY.skills is None or skill_id in POLICY.skills
+
+
+def _wait(args: Json, default: float, lower: float = 1) -> float:
+    return min(_number(args, "wait_seconds", default, MAX_WAIT, lower=lower), POLICY.max_wait)
+
+
 # ---------------------------------------------------------------- the call in progress
 
 
@@ -375,7 +398,7 @@ def tool_status(args: Json) -> Json:
             f"This node's key was rotated and {len(waiting)} peer(s) haven't confirmed the new key yet; "
             "they are told when the node runs or calls them."
         )
-    local = [s.id for s in skills.public_skills()]
+    local = [s.id for s in skills.public_skills() if _allowed(s.id)]
     return {
         "id": settings.id,
         "name": settings.name,
@@ -403,7 +426,11 @@ def tool_peers(args: Json) -> Json:
                 "name": p.get("name"),
                 "url": p.get("url"),
                 "verified": bool(p.get("verified")),
-                "skills": p.get("card", {}).get("skills", []),
+                "skills": [
+                    sk
+                    for sk in p.get("card", {}).get("skills", [])
+                    if isinstance(sk, dict) and _allowed(str(sk.get("id")))
+                ],
             }
             for p in store.connected()
         ]
@@ -442,7 +469,11 @@ def tool_ask(args: Json) -> Json:
         raise ToolInputError("`skill` is required: a skill id from mesh_peers, e.g. text.stats")
     if not isinstance(payload, dict):
         raise ToolInputError('`input` must be an object, e.g. {"text": "..."}; see mesh_peers for fields')
-    wait = _number(args, "wait_seconds", 60, MAX_WAIT)
+    if not _allowed(skill_id):
+        raise ToolInputError(
+            f"{skill_id} can't be asked for from this endpoint; it allows: {', '.join(sorted(POLICY.skills or ()))}"
+        )
+    wait = _wait(args, 60)
     call = _call()
     task = client.ask(
         load_settings(),
@@ -459,7 +490,7 @@ def tool_ask(args: Json) -> Json:
 
 def tool_task(args: Json) -> Json:
     _no_extra(args, {"peer", "task_id", "wait_seconds"})
-    wait = _number(args, "wait_seconds", 0, MAX_WAIT, lower=0)
+    wait = _wait(args, 0, lower=0)
     call = _call()
     task = client.get_task(
         load_settings(),

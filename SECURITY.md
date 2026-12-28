@@ -75,6 +75,7 @@ flowchart LR
 | `llm.*` skills | peers spend your API credits | restrict with `allow`; watch `audit.log` |
 | `auto_accept` | anyone who can reach you becomes a peer | use only on a private network, together with a narrow `default_allowed_skills` |
 | Plugins in `skills/` | plugin code runs with your full user privileges | only install plugin files you have read |
+| `agentmesh mcp --http` | anyone with its URL and token can ask your peers for the allowed skills, through an app you don't run; text the app reads can steer its calls | keep the default `--allow-skills echo,text.stats` until you trust the setup; leave `agent.ask` off the list; it listens on loopback only, in plain HTTP, so keep the tunnel on the same machine; delete `mcp_http.json` to change the token |
 
 ### How pairing stays secure
 

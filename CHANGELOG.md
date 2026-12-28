@@ -7,6 +7,12 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
 
 ### Added
 
+- **`agentmesh mcp --http`, for apps that connect by URL** (Claude on a phone, apps on the
+  web). It serves the MCP tools over HTTP on this machine only, for a tunnel such as
+  Cloudflare Tunnel to put behind HTTPS. Every request needs a bearer token (made on first
+  run; `agentmesh mcp --show-token` prints it), callers may only ask for the skills given
+  with `--allow-skills` (default `echo,text.stats`), and a call waits at most 90 seconds.
+  See [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#apps-that-connect-by-url-claude-on-your-phone-chatgpt-and-grok-on-the-web).
 - **Skill input is checked before the skill runs.** The node compares a task's input with
   the skill's declared fields: a missing field, or a value of the wrong type, fails the task
   at once with an error that says what is wrong and what the skill takes. Nothing runs, and
