@@ -11,3 +11,9 @@ build/
 .mypy_cache/
 .ruff_cache/
 swarm-report.json
+
+# deploy/aws: Terraform's working files, state and your own variables
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars

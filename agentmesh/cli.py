@@ -540,7 +540,7 @@ def cmd_mcp(a: argparse.Namespace) -> None:
         if a.show_token:
             print(mcp_http.load_token(create=False))
         elif a.http:
-            mcp_http.run(a.host, a.port, a.allow_skills)
+            mcp_http.run(a.host, a.port, a.allow_skills, tls=a.tls)
         else:
             run()
     except mcp_http.SetupError as e:
@@ -556,7 +556,10 @@ def _add_mcp_command(add: Add) -> None:
         action="store_true",
         help="serve over HTTP on this machine, for apps that connect by URL (via a tunnel)",
     )
-    p.add_argument("--host", default="127.0.0.1", help="with --http: a loopback address (default 127.0.0.1)")
+    p.add_argument("--host", default="127.0.0.1", help="with --http: where to listen (default 127.0.0.1)")
+    p.add_argument(
+        "--tls", action="store_true", help="with --http: serve TLS with the node's key (needed off loopback)"
+    )
     p.add_argument("--port", type=int, default=7780, help="with --http: the port (default 7780)")
     p.add_argument(
         "--allow-skills", help="with --http: skills callers may ask for, comma-separated (default: echo,text.stats)"

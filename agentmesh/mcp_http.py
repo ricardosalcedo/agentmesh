@@ -7,14 +7,16 @@ aren't on this machine:
 - **A token.** Every request needs ``Authorization: Bearer <token>``. The token is made on
   first use and kept in ``mcp_http.json`` (owner-only) in the node's folder, or taken from
   ``AGENTMESH_MCP_TOKEN``.
-- **Loopback only.** The server listens on 127.0.0.1 and refuses any other address. A tunnel
-  on the same machine (Cloudflare Tunnel, ngrok, ``tailscale serve``) gives it an HTTPS URL;
-  the tunnel ends TLS, so plain HTTP never leaves the machine.
+- **Plain HTTP stays on the machine.** Without ``--tls`` the server listens on loopback only
+  (127.0.0.1); a tunnel on the same machine (Cloudflare Tunnel, ngrok) gives it an HTTPS URL.
+  With ``--tls`` it serves TLS 1.3 with the node's own key and may listen on other addresses,
+  for a load balancer that ends the public TLS (see ``deploy/aws``).
 - **A short skill list.** Callers may only ask peers for the skills given with
   ``--allow-skills`` (default: ``echo,text.stats``), and only see those in ``mesh_peers``.
 
 It speaks the Streamable HTTP transport with JSON responses only: ``POST /mcp`` with one
-JSON-RPC message, answered with one JSON object. There's no server-sent event stream, so
+JSON-RPC message, answered with one JSON object. ``GET /healthz`` answers ``{"ok": true}``
+without a token, for load balancer health checks. There's no server-sent event stream, so
 progress lines aren't forwarded; long tasks come back ``running`` and are followed with
 ``mesh_task``.
 """
@@ -27,19 +29,25 @@ import json
 import os
 import secrets
 import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
-from . import mcp
-from .config import Json, home, read_json, write_json
+from . import identity, mcp
+from .config import Json, home, load_settings, read_json, write_json
+from .server import BoundedHTTPServer
 
 DEFAULT_PORT = 7780
 DEFAULT_SKILLS = ("echo", "text.stats")
 MAX_BODY = 1_000_000
+MAX_CONNECTIONS = 32  # at once; more are closed straight away
+SOCKET_TIMEOUT = 15  # seconds a read or write may stall: a slow client can't hold a thread for long
 MAX_WAIT = 90.0  # seconds; Cloudflare closes a proxied request after 100
 MIN_TOKEN = 32  # characters
 PATH = "/mcp"
+HEALTH_PATH = "/healthz"
+# mesh_discover lists nodes heard on this machine's LAN: nothing a caller elsewhere needs to see.
+REMOTE_TOOLS = frozenset({"mesh_status", "mesh_peers", "mesh_ask", "mesh_task", "mesh_cancel"})
 
 
 class SetupError(RuntimeError):
@@ -74,16 +82,18 @@ def load_token(*, create: bool = True) -> str:
     return token
 
 
-def check_host(host: str) -> str:
-    """Only loopback addresses: the endpoint is meant to sit behind a tunnel on this machine."""
+def check_host(host: str, *, tls: bool = False) -> str:
+    """Plain HTTP only on loopback, so it never leaves the machine; with TLS, any address."""
+    if tls:
+        return host
     try:
         loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
     except ValueError:
         loopback = False
     if not loopback:
         raise SetupError(
-            f"--host {host} isn't a loopback address. The HTTP endpoint only listens on this machine; "
-            "give it an HTTPS URL with a tunnel (see docs/INTEGRATIONS.md)"
+            f"--host {host} isn't a loopback address. Plain HTTP only listens on this machine: put a tunnel "
+            "in front of it, or add --tls behind a load balancer (see docs/INTEGRATIONS.md)"
         )
     return host
 
@@ -95,9 +105,15 @@ def parse_skills(value: str | None) -> frozenset[str]:
     return frozenset(names)
 
 
+class _Server(BoundedHTTPServer):
+    max_connections = MAX_CONNECTIONS
+    daemon_threads = True
+
+
 class Handler(BaseHTTPRequestHandler):
     token: str = ""
     server_version = "AgentMesh-MCP"
+    timeout = SOCKET_TIMEOUT
 
     def log_message(self, format: str, *args: Any) -> None:  # stdlib signature; bodies are never logged
         pass
@@ -156,31 +172,39 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, reply)
 
-    def do_GET(self) -> None:  # no server-initiated event stream
-        self._send(405, {"error": "use POST"}, {"Allow": "POST"})
+    def do_GET(self) -> None:  # no server-initiated event stream; a health check for load balancers
+        if self.path == HEALTH_PATH:
+            self._send(200, {"ok": True})
+        else:
+            self._send(405, {"error": "use POST"}, {"Allow": "POST"})
 
     def do_DELETE(self) -> None:  # no sessions to end
         self._send(405, {"error": "use POST"}, {"Allow": "POST"})
 
 
-def make_server(host: str, port: int, token: str, allowed: frozenset[str]) -> ThreadingHTTPServer:
+def make_server(host: str, port: int, token: str, allowed: frozenset[str], *, tls: bool = False) -> BoundedHTTPServer:
     """Bind the server and set the policy for remote callers (doesn't start serving)."""
-    mcp.POLICY.skills, mcp.POLICY.max_wait = allowed, MAX_WAIT
+    mcp.POLICY.skills, mcp.POLICY.max_wait, mcp.POLICY.tools = allowed, MAX_WAIT, REMOTE_TOOLS
 
     class BoundHandler(Handler):
         pass
 
     BoundHandler.token = token
-    server = ThreadingHTTPServer((check_host(host), port), BoundHandler)
-    server.daemon_threads = True
+    server = _Server((check_host(host, tls=tls), port), BoundHandler)
+    if tls:  # the node's own key; the handshake runs on each connection's thread, as in the node
+        ctx = identity.server_context(load_settings().identity)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     return server
 
 
-def run(host: str = "127.0.0.1", port: int = DEFAULT_PORT, allow_skills: str | None = None) -> None:
+def run(
+    host: str = "127.0.0.1", port: int = DEFAULT_PORT, allow_skills: str | None = None, *, tls: bool = False
+) -> None:
     created = not token_file().exists() and "AGENTMESH_MCP_TOKEN" not in os.environ
-    server = make_server(host, port, load_token(), parse_skills(allow_skills))
-    where = f"http://{host}:{server.server_address[1]}{PATH}"
-    print(f"AgentMesh MCP over HTTP on {where} (this machine only; put a tunnel in front of it)", file=sys.stderr)
+    server = make_server(host, port, load_token(), parse_skills(allow_skills), tls=tls)
+    where = f"{'https' if tls else 'http'}://{host}:{server.server_address[1]}{PATH}"
+    note = "TLS with the node's key" if tls else "this machine only; put a tunnel in front of it"
+    print(f"AgentMesh MCP over HTTP on {where} ({note})", file=sys.stderr)
     print(f"skills callers may ask for: {', '.join(sorted(mcp.POLICY.skills or ()))}", file=sys.stderr)
     if created:
         print(f"made a new token in {token_file()}; `agentmesh mcp --show-token` prints it", file=sys.stderr)

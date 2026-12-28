@@ -63,13 +63,18 @@ class HTTPError(Exception):
         self.code = code
 
 
-class _TLSServer(ThreadingHTTPServer):
+class BoundedHTTPServer(ThreadingHTTPServer):
+    """A threaded HTTP server with a cap on connections handled at once (the node's, and the
+    MCP HTTP endpoint's). Connections over the cap are closed straight away."""
+
+    max_connections: int | None = None  # None: MAX_CONNECTIONS, read when the server starts
+
     def __init__(self, *args: Any, **kwargs: Any):
-        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.slots = threading.BoundedSemaphore(self.max_connections or MAX_CONNECTIONS)
         super().__init__(*args, **kwargs)
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        """One thread per connection, but never more than MAX_CONNECTIONS at once."""
+        """One thread per connection, but never more than the cap at once."""
         if not self.slots.acquire(blocking=False):
             self.shutdown_request(request)
             return
@@ -101,6 +106,10 @@ class _TLSServer(ThreadingHTTPServer):
         host, port = self.server_address[:2]
         self.server_name = str(host)
         self.server_port = int(port)
+
+
+class _TLSServer(BoundedHTTPServer):
+    """The node's server (TLS is set up on its socket by Node.serve)."""
 
 
 def _require_token(body: Json) -> str:
