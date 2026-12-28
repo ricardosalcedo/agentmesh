@@ -256,11 +256,53 @@ Then add it to the app:
 
 - **Claude:** on claude.ai or Claude Desktop, add a custom connector with the URL, choose
   *No sign in*, and add the request header `Authorization: Bearer <token>`. It is then in the
-  Claude apps for iOS and Android too.
-- **ChatGPT:** custom MCP servers are added on the web, in developer mode. ChatGPT supports
-  OAuth or no authentication, not a fixed header, so this endpoint doesn't work with it yet.
-- **Grok:** on grok.com, *Connectors*, *New Connector*, *Custom*, with the URL. Check
-  whether it can send the token header before relying on it.
+  Claude apps for iOS and Android too. (OAuth, below, works for Claude as well.)
+- **ChatGPT:** it can't send a fixed header, so turn on [OAuth sign-in](#oauth-sign-in-chatgpt-grok).
+  Custom MCP servers are added on the web, in developer mode.
+- **Grok:** on grok.com, *Connectors*, *New Connector*, *Custom*, with the URL. It signs in
+  with OAuth and asks for a client ID: see [OAuth sign-in](#oauth-sign-in-chatgpt-grok).
+
+#### OAuth sign-in (ChatGPT, Grok)
+
+Some apps only sign in to MCP servers with OAuth. With `--oauth` the endpoint is also its
+own small OAuth server, as the MCP authorization spec describes, and the fixed token keeps
+working for apps that send it:
+
+```bash
+agentmesh mcp --http --oauth --public-url https://mesh.example.com
+```
+
+`--public-url` is the HTTPS address apps use (the tunnel's or the load balancer's), so the
+endpoint can tell them where to sign in; `AGENTMESH_MCP_PUBLIC_URL` sets it too. When you
+add the connector, the app opens an *Approve* page on your endpoint. **Paste the endpoint's
+token there** (`agentmesh mcp --show-token`): only someone who has it can let an app in.
+
+- **ChatGPT** registers itself (dynamic client registration), so the URL is all it needs.
+- **Grok** asks for a client ID. Register it first, with the redirect address Grok uses:
+
+  ```bash
+  agentmesh mcp --add-oauth-client https://grok.com/connectors-oauth-exchange-code/ --oauth-client-name Grok
+  ```
+
+  Paste the `amc_...` ID it prints into Grok's client ID field and leave the secret empty.
+  xAI hasn't documented its connector sign-in; that redirect address comes from other
+  people's setups, so check it against the error Grok shows if sign-in fails.
+
+How it is kept safe:
+
+- **PKCE (S256) and public clients only**, no client secrets. Codes work once, for two
+  minutes, and only with the app and redirect address that asked for them.
+- **Tokens are bound to this endpoint.** Access tokens last an hour and refresh tokens 30
+  days, changing on each use. Only their SHA-256 hashes are kept, in `mcp_oauth.json`.
+- **Wrong tokens on the Approve page are limited** to 10 every 10 minutes. The page can't be
+  framed by another site, and an app's own name is shown escaped.
+- **The same limits apply** as with the fixed token: the allowed skills, the 90-second wait,
+  and tasks only from this endpoint.
+- **To sign every app out**, delete `mcp_oauth.json` and `mcp_oauth_clients.json` and
+  restart. Apps added with `--add-oauth-client` are in the second file.
+
+Apps that register themselves may only send you back to an `https://` address (or
+`http://localhost` for desktop apps), and the endpoint keeps the 50 newest.
 
 Anyone with the URL and the token can ask your peers for the listed skills, through
 whichever app holds the token. Keep `agent.ask` off the list until you trust the setup, and

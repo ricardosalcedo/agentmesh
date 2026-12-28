@@ -80,6 +80,12 @@ variable "cpu_architecture" {
   default     = "ARM64"
 }
 
+variable "enable_oauth" {
+  description = "Also let apps sign in with OAuth (ChatGPT, Grok). Needs domain_name: apps sign in at https://<domain_name>."
+  type        = bool
+  default     = false
+}
+
 variable "allowed_cidrs" {
   description = "Who may reach the HTTPS endpoint. Apps such as Claude call it from their providers' clouds, so this is usually everyone; the token is the lock."
   type        = list(string)
