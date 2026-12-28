@@ -186,6 +186,17 @@ def test_ask_failures_are_clear_tool_errors(nodes, mcp):
     assert "unknown peer" in unknown_peer["content"][0]["text"]
 
 
+def test_bad_skill_input_is_a_tool_error_with_a_code(nodes, mcp):
+    a, b = nodes("alice"), nodes("bob", auto_accept=True)
+    pair(a, b)
+    res = mcp(a).call("mesh_ask", skill="text.stats", input={"txt": "typo"}, peer=b.id)
+    assert res["isError"] is True
+    out = res["structuredContent"]
+    assert (out["status"], out["error_code"]) == ("failed", "bad_input")
+    assert "missing field `text`" in out["error"] and "It takes: text (string)" in out["error"]
+    assert "failed (bad_input)" in res["content"][0]["text"]
+
+
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [

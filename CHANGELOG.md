@@ -7,6 +7,19 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
 
 ### Added
 
+- **Skill input is checked before the skill runs.** The node compares a task's input with
+  the skill's declared fields: a missing field, or a value of the wrong type, fails the task
+  at once with an error that says what is wrong and what the skill takes. Nothing runs, and
+  `ask` doesn't try another peer with the same input. Fields are required unless their
+  description says `optional`; undeclared fields are still allowed. Plugin skills that
+  declared a field they don't need should mark it `(optional)`. See
+  [docs/SKILLS.md](docs/SKILLS.md#input-checks-and-error-codes).
+- **Failed and cancelled tasks carry an `error_code`**: `bad_input`, `skill_failed`,
+  `cancelled`, or a code a skill sets by raising `SkillError(code, message)`. It is in the
+  task on the wire, in `mesh_ask`/`mesh_task`/`mesh_cancel` results and in `ask --json`.
+  Tasks from older peers get `skill_failed` or `cancelled`. The protocol identifier stays
+  `agentmesh/0.2`.
+
 - **An agent-friendly CLI.**
   - `--json` on every data command: one JSON object on stdout, never a question. `up --json`
     adds harnesses only with `--yes`. Peer output never includes tokens.
@@ -22,6 +35,12 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
   - tabs for peers (with their keys, skills and permissions), pairing requests, and unused invites;
   - a command bar with slash commands: `/approve`, `/reject`, `/remove`, `/allow`, `/invite`, `/revoke`, `/connect`, `/ask` and `/help`;
   - Approve, remove and connect ask first, and a pairing request shows its full key, where it came from, and its note.
+
+### Changed
+
+- `echo` no longer declares an input field named `any`; it still takes any object.
+- `text.stats` now refuses input without `text`, with `bad_input`. Before, it counted an
+  empty string.
 
 ### Security
 

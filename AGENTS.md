@@ -51,6 +51,11 @@ Errors look like `{"error": {"code": "...", "message": "...", "hint": "..."}}`.
 | 6 | task_failed | the task ran and failed or was cancelled |
 | 7 | task_running | still running: follow it with `agentmesh task` |
 
+A failed or cancelled task also has an `error_code` (in `ask --json` and in the MCP tools'
+results): `bad_input` means the input didn't match the skill's fields and nothing ran. Fix
+it from the fields `peers --json` or `mesh_peers` lists, then ask again; don't resend it
+unchanged. Other codes are `skill_failed`, `cancelled`, or one the skill chose.
+
 ### Rules
 
 - **Trust decisions belong to the human.** Don't run `approve`, `reject`, `allow`, `remove`,

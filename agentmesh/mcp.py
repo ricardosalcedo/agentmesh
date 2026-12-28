@@ -73,6 +73,13 @@ _TASK_OUTPUT: Json = {
         "status": {"type": "string", "description": "completed, failed, cancelled, queued or running"},
         "result": {},
         "error": _NULLABLE_STR,
+        "error_code": {
+            "type": ["string", "null"],
+            "description": (
+                "set when the task failed or was cancelled: bad_input (fix the input to match the fields "
+                "mesh_peers lists, then ask again), skill_failed, cancelled, or a code the skill chose"
+            ),
+        },
         "progress": {"type": ["string", "null"], "description": "the peer's latest progress line"},
     },
     "required": ["peer", "status"],
@@ -486,12 +493,15 @@ def _task_out(task: Json, wait: float, skill_id: str | None, *, cancelled_is_ok:
         "status": task.get("status", "unknown"),
         "result": task.get("result"),
         "error": task.get("error"),
+        "error_code": skills.task_error_code(task),
         "progress": task.get("progress"),
     }
     if out["status"] in {"queued", "running"} and wait:
         out["note"] = f"still {out['status']} after {wait:g}s; call mesh_task to check on it, or mesh_cancel to stop it"
     if out["status"] == "failed" or (out["status"] == "cancelled" and not cancelled_is_ok):
-        raise ToolResultError(f"{out['skill']} on {out['peer']}: {out['status']}: {out['error']}", out)
+        raise ToolResultError(
+            f"{out['skill']} on {out['peer']}: {out['status']} ({out['error_code']}): {out['error']}", out
+        )
     return out
 
 

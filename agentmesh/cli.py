@@ -480,6 +480,8 @@ def _cancel_on_interrupt(settings: Any, peers: PeerStore, latest: dict[str, Any]
 
 def _finish_task(res: dict[str, Any], t0: float) -> None:
     res["seconds"] = round(time.time() - t0, 2)
+    if res["status"] in {"failed", "cancelled"}:
+        res["error_code"] = skills.task_error_code(res)  # checked, and set for peers older than error codes
     _print(res)
     if res["status"] in {"queued", "running"}:
         print(
