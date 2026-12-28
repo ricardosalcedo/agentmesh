@@ -483,6 +483,17 @@ def tool_discover(args: Json) -> Json:
     return {"nodes": nodes, "note": note}
 
 
+def _tracked(forward: Callable[[Json], None]) -> Callable[[Json], None]:
+    """Remember a task the moment the peer accepts it, not only when mesh_ask returns: a call
+    that breaks off mid-wait leaves the task running, and its caller must still reach it."""
+
+    def on_update(task: Json) -> None:
+        POLICY.remember(task)
+        forward(task)
+
+    return on_update
+
+
 def tool_ask(args: Json) -> Json:
     _no_extra(args, {"skill", "input", "peer", "wait_seconds"})
     skill_id, payload = args.get("skill"), args.get("input")
@@ -503,7 +514,7 @@ def tool_ask(args: Json) -> Json:
         payload,
         peer_id=_optional_str(args, "peer"),
         wait=wait,
-        on_update=call.on_update,
+        on_update=_tracked(call.on_update),
         cancel=call.cancel,
     )
     POLICY.remember(task)

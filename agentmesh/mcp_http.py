@@ -23,12 +23,15 @@ progress lines aren't forwarded; long tasks come back ``running`` and are follow
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import ipaddress
 import json
 import os
 import secrets
+import socket
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -41,7 +44,11 @@ DEFAULT_PORT = 7780
 DEFAULT_SKILLS = ("echo", "text.stats")
 MAX_BODY = 1_000_000
 MAX_CONNECTIONS = 32  # at once; more are closed straight away
-SOCKET_TIMEOUT = 15  # seconds a read or write may stall: a slow client can't hold a thread for long
+SOCKET_TIMEOUT = 15  # seconds one read or write may stall
+# Seconds a connection has to finish sending its request (TLS handshake, request line, headers
+# and body). The socket timeout alone lets a client that trickles a byte every few seconds hold
+# a slot for ever; with all slots held, health checks fail and the endpoint goes down.
+REQUEST_DEADLINE = 20.0
 MAX_WAIT = 90.0  # seconds; Cloudflare closes a proxied request after 100
 MIN_TOKEN = 32  # characters
 PATH = "/mcp"
@@ -118,6 +125,25 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # stdlib signature; bodies are never logged
         pass
 
+    def setup(self) -> None:
+        super().setup()
+        self._deadline = threading.Timer(REQUEST_DEADLINE, self._too_slow)
+        self._deadline.daemon = True
+        self._deadline.start()
+
+    def _too_slow(self) -> None:
+        """The request didn't arrive in time: close the socket, which ends the blocked read."""
+        with contextlib.suppress(OSError):
+            self.connection.shutdown(socket.SHUT_RDWR)
+
+    def _request_read(self) -> None:
+        """The whole request is in: from here a tool call may take as long as it needs."""
+        self._deadline.cancel()
+
+    def finish(self) -> None:
+        self._deadline.cancel()
+        super().finish()
+
     def _send(self, code: int, body: Json | None = None, headers: dict[str, str] | None = None) -> None:
         data = b"" if body is None else json.dumps(body).encode()
         self.send_response(code)
@@ -160,6 +186,7 @@ class Handler(BaseHTTPRequestHandler):
         except _BadRequest as e:
             self._send(e.status, e.body)
             return
+        self._request_read()
         if isinstance(msg, list):  # batches were dropped from MCP in 2025-06-18
             self._send(400, mcp._rpc_error(None, -32600, "send one JSON-RPC message per request"))
             return
@@ -173,6 +200,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, reply)
 
     def do_GET(self) -> None:  # no server-initiated event stream; a health check for load balancers
+        self._request_read()
         if self.path == HEALTH_PATH:
             self._send(200, {"ok": True})
         else:

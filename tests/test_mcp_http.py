@@ -3,8 +3,10 @@
 import http.client
 import json
 import os
+import socket
 import ssl
 import threading
+import time
 
 import pytest
 
@@ -229,3 +231,48 @@ def test_stdio_has_no_limits():
     policy = mcp.Policy()
     assert policy.skills is None and policy.tools is None and policy.max_wait == mcp.MAX_WAIT
     assert policy.owns("any-peer", "any-task") and policy.tool_allowed("mesh_discover")
+
+
+def test_a_client_that_trickles_its_request_is_cut_off(endpoint, monkeypatch):
+    monkeypatch.setattr(mcp_http, "REQUEST_DEADLINE", 1.0)
+    with socket.create_connection(("127.0.0.1", endpoint), timeout=5) as slow:
+        slow.sendall(b"POST /mcp HTTP/1.1\r\n")
+        started, closed = time.monotonic(), False
+        while time.monotonic() - started < 5:
+            try:
+                slow.sendall(b"X")  # one header byte at a time, each well inside the socket timeout
+            except OSError:
+                closed = True
+                break
+            time.sleep(0.2)
+        assert closed and time.monotonic() - started < 3
+    assert post(endpoint, b"", path="/healthz", method="GET", token=None)[0] == 200  # the slot came back
+
+
+def test_the_deadline_doesnt_cut_a_long_tool_call(endpoint, monkeypatch):
+    monkeypatch.setattr(mcp_http, "REQUEST_DEADLINE", 0.5)
+
+    def slow_ask(*_a, **_k):
+        time.sleep(1.5)  # waiting on a peer, after the request was read
+        return {"peer": "agent-bob", "id": "t1", "status": "completed", "result": {"ok": 1}}
+
+    monkeypatch.setattr(client, "ask", slow_ask)
+    args = {"skill": "echo", "input": {}}
+    result = rpc(endpoint, "tools/call", {"name": "mesh_ask", "arguments": args})[1]["result"]
+    assert result["structuredContent"]["result"] == {"ok": 1}
+
+
+def test_a_task_is_tracked_even_when_mesh_ask_breaks_off(endpoint, monkeypatch):
+    task = {"peer": "agent-bob", "id": "accepted", "skill": "echo", "status": "running"}
+
+    def accepted_then_lost(*_a, on_update, **_k):
+        on_update(dict(task))  # the peer took the task...
+        raise client.MeshError("connection lost")  # ...and then the wait broke off
+
+    monkeypatch.setattr(client, "ask", accepted_then_lost)
+    monkeypatch.setattr(client, "get_task", lambda *_a, **_k: dict(task))
+    failed = rpc(endpoint, "tools/call", {"name": "mesh_ask", "arguments": {"skill": "echo", "input": {}}})
+    assert failed[1]["result"]["isError"] is True
+    args = {"peer": "agent-bob", "task_id": "accepted"}
+    followed = rpc(endpoint, "tools/call", {"name": "mesh_task", "arguments": args})[1]["result"]
+    assert followed["structuredContent"]["status"] == "running"  # the caller can still reach it

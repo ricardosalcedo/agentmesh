@@ -57,6 +57,11 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
 
 ### Security
 
+- **`mcp --http` limits slow clients and keeps track of every task it starts.** A connection
+  now has 20 seconds to send its whole request (TLS handshake, headers and body), so clients
+  that trickle bytes can't hold all 32 connection slots and take the endpoint down. A task
+  is recorded as soon as the peer accepts it, so a caller whose `mesh_ask` breaks off can
+  still follow or cancel it with `mesh_task` and `mesh_cancel`.
 - **Text from other machines is printed safely.** Peer names, notes, URLs and skill lists lose
   their control characters before the CLI or the terminal app shows them, so a request can't
   use terminal escape codes to fake what you see. The terminal app also never treats peer text

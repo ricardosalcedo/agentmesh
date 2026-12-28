@@ -226,6 +226,8 @@ agentmesh mcp --show-token                   # the bearer token callers must sen
   address, for a load balancer in front of it; [deploy/aws](../deploy/aws/README.md) is a
   Terraform template that runs it that way on AWS Fargate.
 - `GET /healthz` answers `{"ok": true}` without a token, for health checks.
+- **Slow clients are cut off.** A connection has 20 seconds to send its whole request, and at
+  most 32 are handled at once.
 - **Every request needs the token**, as `Authorization: Bearer <token>`. It is made on first
   run and kept in `mcp_http.json` in the node's folder (owner-only), or set with
   `AGENTMESH_MCP_TOKEN` (32+ characters). To change it, delete the file and restart.
