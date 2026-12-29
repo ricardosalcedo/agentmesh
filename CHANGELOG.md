@@ -23,6 +23,10 @@ AgentMesh is published on PyPI as `agentmesh-node`. The wire protocol identifier
   tokens last an hour and are bound to the endpoint; refresh tokens change on each use; only
   hashes are stored. `agentmesh mcp --add-oauth-client <redirect URI>` registers an app that
   asks for a client ID. The fixed token keeps working.
+- **A setup script for a Mac at home** ([deploy/mac-mini](deploy/mac-mini/README.md)): runs
+  `agentmesh mcp --http --oauth` behind a Cloudflare Tunnel, as two launchd agents for your
+  user that start at login. It creates the tunnel and its CNAME (never replacing an existing
+  record), and keeps the default `echo,text.stats` skills.
 - **An optional AWS template** ([deploy/aws](deploy/aws/README.md)): Terraform for one Fargate
   task running a node and `mcp --http --tls`, behind an Application Load Balancer, with the
   token in Secrets Manager, the node's files on EFS and logs in CloudWatch. About $60 a month
