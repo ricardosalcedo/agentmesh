@@ -249,7 +249,8 @@ cloudflared tunnel run --url http://127.0.0.1:7780 agentmesh
 ```
 
 The endpoint is then `https://mesh.example.com/mcp`. Run both `agentmesh mcp --http` and the
-tunnel as services so they survive restarts. A quick tunnel (`cloudflared tunnel --url
+tunnel as services so they survive restarts. On a Mac, [deploy/mac-mini](../deploy/mac-mini/README.md)
+does all of this in one script, with OAuth on and both started at login. A quick tunnel (`cloudflared tunnel --url
 http://127.0.0.1:7780`) works for a test, but its URL changes each time.
 
 Then add it to the app:
