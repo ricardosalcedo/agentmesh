@@ -24,7 +24,8 @@ def test_every_agentmesh_command_parses():
     commands = _agentmesh_commands()
     assert {c[0] for c in commands} == {"service", "mcp"}
     for argv in commands:
-        cli._parser().parse_args(argv)  # exits on an unknown command or flag
+        if "--help" not in argv:  # --help exits by design
+            cli._parser().parse_args(argv)  # exits on an unknown command or flag
 
 
 def test_the_endpoint_has_oauth_on_and_stays_on_loopback():
