@@ -26,8 +26,9 @@ apps --HTTPS--> Cloudflare --tunnel (outbound from the Mac)--> cloudflared --> 1
 - A domain whose DNS is on Cloudflare, and a hostname for the endpoint, e.g.
   `mesh.example.com`. The script adds a CNAME for it, and stops if that name already points
   somewhere else.
-- `agentmesh` on your PATH (`pipx install agentmesh-node`) and `cloudflared`
-  (`brew install cloudflared`).
+- `agentmesh` on your PATH, in a version with `mcp --http --oauth`: until the next release,
+  install it from this repository (`pipx install --force .` from its root), since the
+  version on PyPI doesn't have it yet. And `cloudflared` (`brew install cloudflared`).
 - The Mac set to log in automatically after a restart (System Settings, Users & Groups),
   and not to sleep (Energy: *Prevent automatic sleeping when the display is off*). launchd
   agents run in your login session, so they stop at the login screen.

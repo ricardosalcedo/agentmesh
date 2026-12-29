@@ -63,7 +63,9 @@ esac
 
 AGENTMESH="$(command -v agentmesh || true)"
 CLOUDFLARED="$(command -v cloudflared || true)"
-[ -n "$AGENTMESH" ] || die "agentmesh isn't on your PATH: pipx install agentmesh-node (or see the README)"
+[ -n "$AGENTMESH" ] || die "agentmesh isn't on your PATH: see You need in README.md"
+"$AGENTMESH" mcp --help 2>/dev/null | grep -q -- "--oauth" \
+  || die "this agentmesh has no mcp --oauth yet: install it from this repository (pipx install --force .)"
 [ -n "$CLOUDFLARED" ] || die "cloudflared isn't installed: brew install cloudflared"
 command -v python3 >/dev/null || die "python3 is needed to read cloudflared's output"
 
